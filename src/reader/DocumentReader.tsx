@@ -70,6 +70,8 @@ import {
   pageNumberFromContentId,
 } from './types'
 import { useClickOutside } from '../hooks/useClickOutside'
+import { MusicControl } from '../components/MusicControl'
+import { ThemeSwitcher, type Theme } from '../components/ThemeSwitcher'
 import type {
   AnnotationGeometry,
   ReaderAnnotation,
@@ -81,7 +83,6 @@ import './reader.css'
 
 GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 
-type Theme = 'sky' | 'dark' | 'study'
 type ReaderPopover = 'more' | 'tools' | 'settings' | 'search' | 'bookmarks' | 'stickers' | null
 type StickerCategory = 'emoji' | 'stickers'
 type SaveState = 'loading' | 'saved' | 'saving' | 'failed'
@@ -1541,6 +1542,13 @@ export default function DocumentReader({
         <div className="reader-header-actions">
           <button className="reader-icon-button" onClick={undo} disabled={!canUndo} aria-label="Undo" title="Undo (⌘/Ctrl+Z)"><Undo2 size={17} /></button>
           <button className="reader-icon-button" onClick={redo} disabled={!canRedo} aria-label="Redo" title="Redo (⌘/Ctrl+Shift+Z)"><Redo2 size={17} /></button>
+          <ThemeSwitcher
+            menuId="reader-header-theme"
+            theme={theme}
+            onThemeChange={onThemeChange}
+            buttonClassName="reader-icon-button reader-theme-control"
+          />
+          <MusicControl menuId="reader-header-music" buttonClassName="reader-icon-button" />
           <div className="reader-menu-anchor">
             <button className="reader-icon-button" onClick={() => togglePopover('more')} aria-label="More reader options" aria-expanded={openPopover === 'more'}><MoreHorizontal size={19} /></button>
             {openPopover === 'more' && (
@@ -1565,18 +1573,6 @@ export default function DocumentReader({
                 <button onClick={exportBackup}><Download size={15} /> Export annotation backup</button>
                 <button onClick={() => { fileInputRef.current?.click(); setOpenPopover(null) }}><ArrowDown size={15} /> Restore annotation backup</button>
                 {document.fileType === 'image' && <button onClick={() => { setRotation((value) => (value + 90) % 360); setOpenPopover(null) }}><RotateCw size={15} /> Rotate image</button>}
-                <div className="reader-theme-options" aria-label="Reader theme">
-                  {(['sky', 'dark', 'study'] as Theme[]).map((themeId) => (
-                    <button
-                      className={themeId === theme ? 'selected' : ''}
-                      key={themeId}
-                      onClick={() => { onThemeChange(themeId); setOpenPopover(null) }}
-                    >
-                      <span className={`theme-dot ${themeId}`} />
-                      {themeId === 'sky' ? 'Sky' : themeId === 'dark' ? 'Dark' : 'Study'}
-                    </button>
-                  ))}
-                </div>
               </div>
             )}
           </div>

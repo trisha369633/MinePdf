@@ -13,16 +13,15 @@ import {
   FolderPlus,
   Home,
   Image as ImageIcon,
-  Moon,
   MoreHorizontal,
   NotebookPen,
   Presentation,
   Plus,
   Pencil,
   Search,
-  Settings,
   Share2,
   Settings2,
+  Moon,
   Sun,
   Trash2,
   Upload,
@@ -45,11 +44,13 @@ import {
 } from './storage'
 import type { DocumentKind, DocumentRecord, FolderRecord } from './storage'
 import { useClickOutside } from './hooks/useClickOutside'
+import { MusicControl } from './components/MusicControl'
+import { ThemeSwitcher, type Theme } from './components/ThemeSwitcher'
+import { MusicProvider } from './context/MusicContext'
 import './App.css'
 
 const DocumentReader = lazy(() => import('./reader/DocumentReader'))
 
-type Theme = 'sky' | 'dark' | 'study'
 type Page = 'home' | 'folders' | 'tasks' | 'notes' | 'appearance'
 type FolderItem = FolderRecord
 type StudyTask = { id: string; text: string; completed: boolean }
@@ -184,7 +185,7 @@ function formatUploadDate(timestamp: number) {
   })
 }
 
-function App() {
+function AppContent() {
   const [isSplashVisible, setSplashVisible] = useState(true)
   const [theme, setTheme] = useState<Theme>(readTheme)
   const [installPrompt, setInstallPrompt] = useState<DeferredInstallPrompt | null>(null)
@@ -201,7 +202,7 @@ function App() {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null)
   const [taskDraft, setTaskDraft] = useState('')
   const [search, setSearch] = useState('')
-  const [popover, setPopover] = useState<'search' | 'notifications' | 'themes' | 'install' | null>(null)
+  const [popover, setPopover] = useState<'search' | 'notifications' | 'install' | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [folderDraft, setFolderDraft] = useState('')
   const [folderEmoji, setFolderEmoji] = useState(folderEmojis[0])
@@ -230,7 +231,6 @@ function App() {
       if (target.closest('.header-popover')) return true
       if (popover === 'search') return Boolean(target.closest('.header-search-wrap'))
       if (popover === 'notifications') return Boolean(target.closest('.notification-anchor'))
-      if (popover === 'themes') return Boolean(target.closest('.theme-anchor'))
       if (popover === 'install') return Boolean(target.closest('.install-anchor'))
       return false
     },
@@ -754,7 +754,6 @@ function App() {
                   title="Install MinePdf"
                 >
                   <Download size={15} aria-hidden="true" />
-                  <span>Install</span>
                 </button>
                 {popover === 'install' && (
                   <div className="header-popover install-hint" role="tooltip">
@@ -782,49 +781,12 @@ function App() {
                 </div>
               )}
             </div>
-            <div className="popover-anchor theme-anchor">
-              <button
-                className="theme-control"
-                title="Choose appearance"
-                aria-label={`Choose appearance. Current theme: ${themeLabels[theme]}`}
-                aria-expanded={popover === 'themes'}
-                onClick={() => setPopover(popover === 'themes' ? null : 'themes')}
-              >
-                {theme === 'dark' ? <Moon size={18} /> : <Sun size={18} />}
-                <span>{themeLabels[theme]}</span>
-                <ChevronDown size={14} />
-              </button>
-              {popover === 'themes' && (
-                <div className="header-popover theme-popover">
-                  {(['sky', 'dark', 'study'] as Theme[]).map((option) => (
-                    <button
-                      className="theme-option"
-                      key={option}
-                      onClick={() => {
-                        setTheme(option)
-                        setPopover(null)
-                      }}
-                    >
-                      <span className={`theme-dot ${option}`} />
-                      {themeLabels[option]}
-                      {theme === option && <Check size={16} />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <button
-              className="icon-button header-settings-button"
-              onClick={() => {
-                setPopover(null)
-                setPage('appearance')
-                setActiveFolderId(null)
-              }}
-              aria-label="Settings and appearance"
-              title="Settings"
-            >
-              <Settings size={18} aria-hidden="true" />
-            </button>
+            <MusicControl menuId="app-header-music" buttonClassName="icon-button" />
+            <ThemeSwitcher
+              menuId="app-header-theme"
+              theme={theme}
+              onThemeChange={setTheme}
+            />
           </div>
         </header>
 
@@ -1217,7 +1179,7 @@ function DocumentRow({
 
   if (compact) {
     return (
-      <article className="home-folder-card home-file-card">
+      <article className={`home-folder-card home-file-card${menuOpen ? ' menu-open' : ''}`}>
         <div className="home-file-card-top">
           <button
             className={`document-type-icon ${document.fileType}`}
@@ -1260,7 +1222,7 @@ function DocumentRow({
   }
 
   return (
-    <article className="document-row">
+    <article className={`document-row${menuOpen ? ' menu-open' : ''}`}>
       <button
         className="document-open-button"
         onClick={() => onOpen(document)}
@@ -1405,7 +1367,7 @@ function HomePage({
                     ? `${count} files · ${pdfCount} ${pdfCount === 1 ? 'PDF' : 'PDFs'}`
                     : `${count} ${count === 1 ? 'file' : 'files'}`
               return (
-                <article className="home-folder-card" key={folder.id}>
+                <article className={`home-folder-card${openFolderMenu === folder.id ? ' menu-open' : ''}`} key={folder.id}>
                   <div className="home-folder-card-top">
                     <span className="home-folder-emoji" aria-hidden="true">{folder.emoji}</span>
                     <div className="folder-menu-anchor" data-folder-menu-owner={folder.id}>
@@ -1746,7 +1708,7 @@ function FoldersPage({
               {folders.map((folder) => {
                 const count = documents.filter((document) => document.folderId === folder.id).length
                 return (
-                  <article className="folder-card" key={folder.id}>
+                  <article className={`folder-card${openFolderMenu === folder.id ? ' menu-open' : ''}`} key={folder.id}>
                     <button className="folder-open" onClick={() => { setOpenFolderMenu(null); onOpenFolder(folder.id) }}>
                       <span className="folder-emoji" aria-hidden="true">{folder.emoji}</span>
                       <span className="folder-card-name">{folder.name}</span>
@@ -1988,6 +1950,14 @@ function AppearancePage({ theme, onThemeChange }: { theme: Theme; onThemeChange:
       </div>
       <p className="appearance-footnote">Your choice is saved on this device.</p>
     </div>
+  )
+}
+
+function App() {
+  return (
+    <MusicProvider>
+      <AppContent />
+    </MusicProvider>
   )
 }
 
