@@ -8,6 +8,7 @@
   --theme-background-portrait-position: center 43%;
   --theme-background-landscape-position: center 48%;
   --surface: rgba(255, 255, 255, 0.28);
+  --card-bg: var(--surface);
   --surface-soft: rgba(234, 244, 252, 0.34);
   --surface-muted: rgba(246, 250, 255, 0.27);
   --text-primary: #29445f;
@@ -71,6 +72,113 @@
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
+.mini-timer {
+  position: fixed;
+  z-index: 200;
+  width: 0;
+  height: 0;
+  color: var(--text-primary);
+}
+
+.mini-timer-pill {
+  display: flex;
+  width: 108px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--card-bg, var(--surface));
+  box-shadow: 0 8px 24px rgba(20, 40, 60, 0.16);
+  backdrop-filter: blur(var(--glass-blur));
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.mini-timer-pill strong {
+  min-width: 48px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.mini-timer-popover {
+  position: absolute;
+  top: 42px;
+  left: 0;
+  display: grid;
+  width: 220px;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--popover-bg);
+  box-shadow: var(--popover-shadow);
+  backdrop-filter: var(--popover-backdrop);
+}
+
+.mini-timer-tabs,
+.mini-timer-presets,
+.mini-timer-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.mini-timer-tabs button,
+.mini-timer-presets button,
+.mini-timer-actions button {
+  display: inline-flex;
+  min-height: 31px;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--text-secondary);
+  background: var(--surface-soft);
+  cursor: pointer;
+  font-size: 10px;
+}
+
+.mini-timer-tabs button.active {
+  border-color: var(--accent);
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.mini-timer-custom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: 10px;
+}
+
+.mini-timer-custom input {
+  width: 58px;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text-primary);
+  background: var(--surface-muted);
+  text-align: center;
+}
+
+.mini-timer.finished .mini-timer-pill {
+  animation: mini-timer-pulse 450ms ease 2;
+}
+
+@keyframes mini-timer-pulse {
+  50% {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 5px var(--accent-soft);
+  }
+}
+
 .app-shell[data-theme='dark'] {
   --app-bg: #111b26;
   --theme-background-image:
@@ -125,6 +233,60 @@
   --popover-border: rgba(120, 53, 15, 0.15);
   --popover-shadow: 0 20px 25px -5px rgba(75, 57, 30, 0.18), 0 8px 10px -6px rgba(75, 57, 30, 0.14);
   --popover-backdrop: blur(24px) saturate(140%);
+}
+
+.app-shell[data-theme='green'] {
+  --app-bg: #dce9df;
+  --theme-background-image: url('/images/green-hills.jpg');
+  --theme-background-position: center;
+  --theme-background-mobile-position: center;
+  --theme-background-portrait-position: center;
+  --theme-background-landscape-position: center;
+  --surface: rgba(240, 248, 243, 0.45);
+  --surface-soft: rgba(240, 248, 243, 0.38);
+  --surface-muted: rgba(240, 248, 243, 0.42);
+  --text-primary: #1b3b2b;
+  --text-secondary: #3d6346;
+  --text-muted: #52735a;
+  --brand-wordmark: #2e6f40;
+  --border: rgba(134, 194, 150, 0.35);
+  --accent: #5b9a68;
+  --accent-strong: #2e6f40;
+  --accent-soft: rgba(91, 154, 104, 0.18);
+  --glass-blur: 12px;
+  --glass-saturate: 115%;
+  --shadow-card: 0 8px 26px rgba(27, 59, 43, 0.09);
+  --popover-bg: rgba(240, 248, 243, 0.94);
+  --popover-border: rgba(134, 194, 150, 0.45);
+  --popover-shadow: 0 20px 25px -5px rgba(27, 59, 43, 0.18), 0 8px 10px -6px rgba(27, 59, 43, 0.14);
+  --popover-backdrop: blur(24px) saturate(115%);
+}
+
+.app-shell[data-theme='tom'] {
+  --app-bg: #f4e7cb;
+  --theme-background-image: url('/images/tom-jerry.jpg');
+  --theme-background-position: center;
+  --theme-background-mobile-position: center;
+  --theme-background-portrait-position: center;
+  --theme-background-landscape-position: center;
+  --surface: rgba(254, 252, 245, 0.48);
+  --surface-soft: rgba(254, 252, 245, 0.42);
+  --surface-muted: rgba(254, 252, 245, 0.44);
+  --text-primary: #422d1b;
+  --text-secondary: #6e523a;
+  --text-muted: #7d6249;
+  --brand-wordmark: #c86228;
+  --border: rgba(224, 185, 131, 0.35);
+  --accent: #f4c430;
+  --accent-strong: #c86228;
+  --accent-soft: rgba(244, 196, 48, 0.22);
+  --glass-blur: 14px;
+  --glass-saturate: 115%;
+  --shadow-card: 0 8px 26px rgba(66, 45, 27, 0.09);
+  --popover-bg: rgba(254, 252, 245, 0.94);
+  --popover-border: rgba(224, 185, 131, 0.48);
+  --popover-shadow: 0 20px 25px -5px rgba(66, 45, 27, 0.18), 0 8px 10px -6px rgba(66, 45, 27, 0.14);
+  --popover-backdrop: blur(24px) saturate(115%);
 }
 
 .sidebar {
@@ -761,6 +923,95 @@
   border-radius: 16px;
   background: var(--surface);
   box-shadow: var(--shadow-card);
+}
+
+.continue-reading-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  cursor: pointer;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.continue-reading-card:hover,
+.continue-reading-card:focus-visible {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.continue-reading-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 12px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.continue-reading-copy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+}
+
+.continue-reading-copy > strong {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.continue-reading-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.continue-reading-meta span:first-child {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.continue-reading-progress {
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-soft);
+}
+
+.continue-reading-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent-strong);
+}
+
+.continue-reading-button {
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  color: #fff;
+  background: var(--accent-strong);
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 650;
 }
 
 .home-greeting {
@@ -1481,6 +1732,24 @@
   background: #705a34;
 }
 
+.app-shell[data-theme='green'] .primary-button {
+  color: #fff;
+  background: #2e6f40;
+}
+
+.app-shell[data-theme='green'] .primary-button:hover:not(:disabled) {
+  background: #245832;
+}
+
+.app-shell[data-theme='tom'] .primary-button {
+  color: #fff;
+  background: #c86228;
+}
+
+.app-shell[data-theme='tom'] .primary-button:hover:not(:disabled) {
+  background: #af501c;
+}
+
 .primary-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -1986,6 +2255,16 @@
     url('/images/themes/study-background.webp');
 }
 
+.theme-preview.green {
+  color: #1b3b2b;
+  background-image: url('/images/green-hills.jpg');
+}
+
+.theme-preview.tom {
+  color: #422d1b;
+  background-image: url('/images/tom-jerry.jpg');
+}
+
 .theme-preview svg {
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.18));
 }
@@ -2171,6 +2450,16 @@
   background-image:
     linear-gradient(140deg, rgba(255, 247, 219, 0.13), rgba(255, 247, 219, 0.24)),
     url('/images/themes/study-background.webp');
+}
+
+.splash-screen[data-theme='green'] {
+  background-color: #dce9df;
+  background-image: url('/images/green-hills.jpg');
+}
+
+.splash-screen[data-theme='tom'] {
+  background-color: #f4e7cb;
+  background-image: url('/images/tom-jerry.jpg');
 }
 
 .splash-brand {

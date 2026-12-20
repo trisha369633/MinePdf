@@ -1,13 +1,24 @@
-import { Check, Moon, Sun } from 'lucide-react'
+import { Cat, Check, Mountain, Moon, Sun } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useClickOutside } from '../hooks/useClickOutside'
 
-export type Theme = 'sky' | 'dark' | 'study'
+export type Theme = 'sky' | 'dark' | 'study' | 'green' | 'tom'
 
 const themeLabels: Record<Theme, string> = {
-  sky: 'Sky Theme',
-  dark: 'Dark Theme',
-  study: 'Study Theme',
+  sky: 'Sky',
+  dark: 'Dark',
+  study: 'Study Warm',
+  green: 'Green Hills',
+  tom: 'Tom & Jerry',
+}
+
+const themeIcons: Record<Theme, LucideIcon> = {
+  sky: Sun,
+  dark: Moon,
+  study: Sun,
+  green: Mountain,
+  tom: Cat,
 }
 
 type ThemeSwitcherProps = {
@@ -29,7 +40,7 @@ export function ThemeSwitcher({
     isOpen,
     () => setIsOpen(false),
   )
-  const ThemeIcon = theme === 'dark' ? Moon : Sun
+  const ThemeIcon = themeIcons[theme]
 
   return (
     <div className="popover-anchor theme-anchor" ref={anchorRef}>
@@ -45,7 +56,9 @@ export function ThemeSwitcher({
       </button>
       {isOpen && (
         <div className="header-popover theme-popover" role="menu" aria-label="Choose theme">
-          {(['sky', 'dark', 'study'] as Theme[]).map((option) => (
+          {(['sky', 'dark', 'study', 'green', 'tom'] as Theme[]).map((option) => {
+            const OptionIcon = themeIcons[option]
+            return (
             <button
               className="theme-option"
               key={option}
@@ -56,11 +69,12 @@ export function ThemeSwitcher({
                 setIsOpen(false)
               }}
             >
-              <span className={`theme-dot ${option}`} />
+              <OptionIcon size={16} aria-hidden="true" />
               {themeLabels[option]}
               {theme === option && <Check size={16} aria-hidden="true" />}
             </button>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

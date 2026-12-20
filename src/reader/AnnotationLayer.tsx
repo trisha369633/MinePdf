@@ -16,7 +16,9 @@ type Props = {
     existing?: ReaderAnnotation,
     targetContentId?: string,
   ) => void
+  onCommitMany?: (updates: Array<{ annotation: ReaderAnnotation; payload: AnnotationGeometry }>) => void
   onRemove: (id: string) => void
+  onRemoveMany?: (ids: string[]) => void
   onCreateNote: (point: ReaderPoint, kind: 'text-note' | 'sticky-note') => void
   onEditNote: (annotation: ReaderAnnotation) => void
 }
@@ -25,6 +27,11 @@ type ActiveGesture = {
   pointerId: number
   start: ReaderPoint
   points: ReaderPoint[]
+}
+
+type LassoSelection = {
+  ids: string[]
+  bounds: { left: number; top: number; width: number; height: number }
 }
 
 type CanvasSize = {
@@ -67,6 +74,8 @@ type TransformResult = {
   targetContentId?: string
 }
 
+const LASER_FADE_DURATION = 2400
+
 function findPageAtPoint(sourcePage: HTMLElement | null, clientX: number, clientY: number) {
   const stage = sourcePage?.closest<HTMLElement>('.reader-stage')
   if (!stage) return null
@@ -98,7 +107,7 @@ function readPoints(annotation: ReaderAnnotation) {
 
 function isCanvasAnnotationTool(
   tool: ReaderTool,
-): tool is 'highlighter' | 'pencil' | 'underline' | 'strikethrough' | 'rectangle' | 'ellipse' | 'arrow' | 'line' {
+): tool is 'highlighter' | 'pencil' | 'underline' | 'strikethrough' | 'rectangle' | 'ellipse' | 'arrow' | 'line' | 'lasso' | 'laser' {
   return tool === 'highlighter' ||
     tool === 'pencil' ||
     tool === 'underline' ||
@@ -106,7 +115,50 @@ function isCanvasAnnotationTool(
     tool === 'rectangle' ||
     tool === 'ellipse' ||
     tool === 'arrow' ||
-    tool === 'line'
+    tool === 'line' ||
+    tool === 'lasso' ||
+    tool === 'laser'
+}
+
+function annotationBounds(annotation: ReaderAnnotation): {
+  left: number
+  top: number
+  right: number
+  bottom: number
+} | null {
+  const payload = annotation.payload
+  if (typeof payload.x === 'number' && typeof payload.y === 'number' &&
+      typeof payload.width === 'number' && typeof payload.height === 'number') {
+    return {
+      left: payload.x,
+      top: payload.y,
+      right: payload.x + payload.width,
+      bottom: payload.y + payload.height,
+    }
+  }
+  const points = readPoints(annotation)
+  if (!points.length) return null
+  const xs = points.map((point) => point.x)
+  const ys = points.map((point) => point.y)
+  return {
+    left: Math.min(...xs),
+    top: Math.min(...ys),
+    right: Math.max(...xs),
+    bottom: Math.max(...ys),
+  }
+}
+
+function pointInsideLoop(point: ReaderPoint, loop: ReaderPoint[]) {
+  let inside = false
+  for (let index = 0, previous = loop.length - 1; index < loop.length; previous = index++) {
+    const current = loop[index]
+    const before = loop[previous]
+    const intersects = current.y > point.y !== before.y > point.y &&
+      point.x < (before.x - current.x) * (point.y - current.y) /
+        (before.y - current.y || 0.000001) + current.x
+    if (intersects) inside = !inside
+  }
+  return inside
 }
 
 function pointAt(event: React.PointerEvent<HTMLCanvasElement>): ReaderPoint {
@@ -326,7 +378,9 @@ export default function AnnotationLayer({
   settings,
   showAnnotations,
   onCommit,
+  onCommitMany,
   onRemove,
+  onRemoveMany,
   onCreateNote,
   onEditNote,
 }: Props) {
@@ -337,9 +391,17 @@ export default function AnnotationLayer({
   const transformRef = useRef<TransformGesture | null>(null)
   const autoScrollFrameRef = useRef<number | null>(null)
   const dragClientYRef = useRef<number | null>(null)
+  const dragDeltaRef = useRef({ x: 0, y: 0 })
+  const dragFrameRef = useRef<number | null>(null)
+  const dragPreviewRef = useRef<HTMLElement>(null)
+  const dragViewerRef = useRef<HTMLElement>(null)
   const selectedAnnotationRef = useRef<HTMLElement>(null)
   const transformMovedRef = useRef(false)
   const liveFrameRef = useRef<number | null>(null)
+  const lassoGroupRef = useRef<HTMLDivElement>(null)
+  const lassoDragFrameRef = useRef<number | null>(null)
+  const lassoDragRef = useRef<{ pointerId: number; startX: number; startY: number; dx: number; dy: number } | null>(null)
+  const [lassoSelection, setLassoSelection] = useState<LassoSelection | null>(null)
   const [transformPreview, setTransformPreview] = useState<TransformPreview | null>(null)
   const [selection, setSelection] = useState<{ annotationId: string; contentId: string } | null>(null)
   const [canvasSize, setCanvasSize] = useState<CanvasSize>({ width: 0, height: 0, pixelRatio: 1 })
@@ -384,9 +446,20 @@ export default function AnnotationLayer({
     }
   }
 
+  const setViewerDragState = (active: boolean) => {
+    if (active) {
+      dragViewerRef.current = canvasRef.current?.closest<HTMLElement>('.reader-stage') ?? null
+    }
+    dragViewerRef.current?.classList.toggle('reader-dragging-annotation', active)
+    if (!active) dragViewerRef.current = null
+  }
+
   useEffect(() => () => {
     if (autoScrollFrameRef.current !== null) {
       window.cancelAnimationFrame(autoScrollFrameRef.current)
+    }
+    if (dragFrameRef.current !== null) {
+      window.cancelAnimationFrame(dragFrameRef.current)
     }
   }, [])
 
@@ -419,7 +492,7 @@ export default function AnnotationLayer({
     return () => observer.disconnect()
   }, [])
 
-  const renderCanvas = useCallback((activeGesture: ActiveGesture | null = null) => {
+  const renderCanvas = useCallback((activeGesture: ActiveGesture | null = null, laserOpacity = 1) => {
     const canvas = canvasRef.current
     const context = canvas?.getContext('2d')
     if (!canvas || !context || !canvasSize.width || !canvasSize.height) return
@@ -432,6 +505,55 @@ export default function AnnotationLayer({
       }
     }
     if (activeGesture && isCanvasAnnotationTool(tool)) {
+      if (tool === 'laser') {
+        const pulse = 0.88 + Math.sin(Date.now() / 120) * 0.12
+        context.save()
+        context.globalAlpha = pulse * laserOpacity
+        context.strokeStyle = '#ff2ad4'
+        context.shadowColor = '#ff2ad4'
+        context.shadowBlur = 18
+        context.lineWidth = 9
+        context.lineCap = 'round'
+        context.beginPath()
+        activeGesture.points.forEach((point, index) => {
+          const x = point.x * canvasSize.width
+          const y = point.y * canvasSize.height
+          if (index === 0) context.moveTo(x, y)
+          else context.lineTo(x, y)
+        })
+        context.stroke()
+        context.shadowBlur = 0
+        context.globalAlpha = pulse * laserOpacity
+        context.strokeStyle = '#ffffff'
+        context.lineWidth = 2.4
+        context.beginPath()
+        activeGesture.points.forEach((point, index) => {
+          const x = point.x * canvasSize.width
+          const y = point.y * canvasSize.height
+          if (index === 0) context.moveTo(x, y)
+          else context.lineTo(x, y)
+        })
+        context.stroke()
+        context.restore()
+        return
+      }
+      if (tool === 'lasso') {
+        context.save()
+        context.setLineDash([7, 5])
+        context.strokeStyle = settings.color
+        context.lineWidth = 2
+        context.beginPath()
+        activeGesture.points.forEach((point, index) => {
+          const x = point.x * canvasSize.width
+          const y = point.y * canvasSize.height
+          if (index === 0) context.moveTo(x, y)
+          else context.lineTo(x, y)
+        })
+        context.closePath()
+        context.stroke()
+        context.restore()
+        return
+      }
       const preview: ReaderAnnotation = {
         id: 'preview',
         documentId: '',
@@ -456,22 +578,41 @@ export default function AnnotationLayer({
     }
   }, [annotations, canvasSize, contentId, drawingThickness, settings.color, showAnnotations, tool])
 
-  useEffect(() => {
-    renderCanvas()
+  const fadeLaserTrail = useCallback((gesture: ActiveGesture) => {
+    const startedAt = Date.now()
+    const fade = () => {
+      const elapsed = Date.now() - startedAt
+      if (elapsed >= LASER_FADE_DURATION) {
+        renderCanvas()
+        return
+      }
+      renderCanvas(gesture, 1 - elapsed / LASER_FADE_DURATION)
+      window.requestAnimationFrame(fade)
+    }
+    window.requestAnimationFrame(fade)
   }, [renderCanvas])
 
   useEffect(() => {
+    renderCanvas()
+  }, [renderCanvas, tool])
+
+  useEffect(() => {
     const cancelInk = () => {
+      const current = gestureRef.current
       gestureRef.current = null
       if (liveFrameRef.current !== null) {
         window.cancelAnimationFrame(liveFrameRef.current)
         liveFrameRef.current = null
       }
+      if (tool === 'laser' && current) {
+        fadeLaserTrail(current)
+        return
+      }
       renderCanvas()
     }
     window.addEventListener('reader-cancel-ink', cancelInk)
     return () => window.removeEventListener('reader-cancel-ink', cancelInk)
-  }, [renderCanvas])
+  }, [fadeLaserTrail, renderCanvas, tool])
 
   const eraseAt = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const point = pointAt(event)
@@ -491,11 +632,12 @@ export default function AnnotationLayer({
     annotation: ReaderAnnotation,
     mode: TransformGesture['mode'],
     handle: ResizeHandle | null = null,
-    allowClick = false,
   ) => {
-    if (tool !== 'hand') return
-    if (!allowClick) event.preventDefault()
+    event.preventDefault()
     event.stopPropagation()
+    window.getSelection()?.removeAllRanges()
+    window.dispatchEvent(new Event('reader-clear-text-selection'))
+    if (tool !== 'hand') return
     const x = typeof annotation.payload.x === 'number' ? annotation.payload.x : 0
     const y = typeof annotation.payload.y === 'number' ? annotation.payload.y : 0
     const width = typeof annotation.payload.width === 'number'
@@ -534,6 +676,8 @@ export default function AnnotationLayer({
       height,
     }
     transformMovedRef.current = false
+    dragDeltaRef.current = { x: 0, y: 0 }
+    setViewerDragState(true)
     selectAnnotation(annotation.id)
     transformRef.current = next
     setTransformPreview({
@@ -622,22 +766,19 @@ export default function AnnotationLayer({
       event.clientY - current.startClientY,
     ) >= 3) transformMovedRef.current = true
     if (current.mode === 'move') {
-      const fixed = {
-        left: event.clientX - current.grabOffsetX,
-        top: event.clientY - current.grabOffsetY,
-        width: current.startRect.width,
-        height: current.startRect.height,
+      dragDeltaRef.current = {
+        x: event.clientX - current.startClientX,
+        y: event.clientY - current.startClientY,
       }
-      const target = findPageAtPoint(current.sourcePage, event.clientX, event.clientY)
-      setTransformPreview({
-        x: current.x,
-        y: current.y,
-        width: current.width,
-        height: current.height,
-        annotationId: current.annotation.id,
-        fixed,
-        targetContentId: target?.targetContentId ?? current.annotation.contentId,
-      })
+      if (dragFrameRef.current === null) {
+        dragFrameRef.current = window.requestAnimationFrame(() => {
+          dragFrameRef.current = null
+          const preview = dragPreviewRef.current
+          if (!preview) return
+          const delta = dragDeltaRef.current
+          preview.style.transform = `translate3d(${delta.x}px, ${delta.y}px, 0)`
+        })
+      }
       dragClientYRef.current = event.clientY
       if (autoScrollFrameRef.current === null) {
         autoScrollFrameRef.current = window.requestAnimationFrame(autoScrollDuringDrag)
@@ -674,39 +815,57 @@ export default function AnnotationLayer({
   }
 
   const finishTransform = (event: React.PointerEvent<HTMLElement>) => {
-    const current = transformRef.current
-    if (!current || current.pointerId !== event.pointerId) return
-    const wasMoved = transformMovedRef.current
-    const next: TransformResult | null = event.type === 'pointercancel'
-      ? null
-      : current.mode === 'move'
-        ? updateMoveResult(event, current)
-        : updateTransform(event)
-    stopAutoScroll()
-    if (wasMoved) {
-      window.setTimeout(() => {
-        transformMovedRef.current = false
-      }, 0)
+    const captureTarget = event.currentTarget
+    try {
+      const current = transformRef.current
+      if (!current || current.pointerId !== event.pointerId) return
+      const wasMoved = transformMovedRef.current
+      const next: TransformResult | null = event.type === 'pointercancel'
+        ? null
+        : current.mode === 'move'
+          ? updateMoveResult(event, current)
+          : updateTransform(event)
+      stopAutoScroll()
+      if (dragFrameRef.current !== null) {
+        window.cancelAnimationFrame(dragFrameRef.current)
+        dragFrameRef.current = null
+      }
+      if (dragPreviewRef.current) {
+        dragPreviewRef.current.style.transform = ''
+        dragPreviewRef.current.style.willChange = ''
+        dragPreviewRef.current.style.touchAction = ''
+      }
+      dragPreviewRef.current = null
+      if (wasMoved) {
+        window.setTimeout(() => {
+          transformMovedRef.current = false
+        }, 0)
+      }
+      transformRef.current = null
+      setTransformPreview(null)
+      if (!next) return
+      const targetContentId = next.targetContentId ?? current.annotation.contentId
+      if (current.mode === 'move' && !wasMoved && targetContentId === current.annotation.contentId) return
+      if (
+        Math.abs(next.x - current.x) < 0.0001 &&
+        Math.abs(next.y - current.y) < 0.0001 &&
+        Math.abs(next.width - current.width) < 0.0001 &&
+        Math.abs(next.height - current.height) < 0.0001 &&
+        targetContentId === current.annotation.contentId
+      ) return
+      if (targetContentId !== current.annotation.contentId) clearSelection()
+      onCommit(
+        current.annotation.kind,
+        { ...current.annotation.payload, x: next.x, y: next.y, width: next.width, height: next.height },
+        current.annotation,
+        targetContentId,
+      )
+    } finally {
+      if (captureTarget.hasPointerCapture(event.pointerId)) {
+        captureTarget.releasePointerCapture(event.pointerId)
+      }
+      setViewerDragState(false)
     }
-    transformRef.current = null
-    setTransformPreview(null)
-    if (!next) return
-    const targetContentId = next.targetContentId ?? current.annotation.contentId
-    if (current.mode === 'move' && !wasMoved && targetContentId === current.annotation.contentId) return
-    if (
-      Math.abs(next.x - current.x) < 0.0001 &&
-      Math.abs(next.y - current.y) < 0.0001 &&
-      Math.abs(next.width - current.width) < 0.0001 &&
-      Math.abs(next.height - current.height) < 0.0001 &&
-      targetContentId === current.annotation.contentId
-    ) return
-    if (targetContentId !== current.annotation.contentId) clearSelection()
-    onCommit(
-      current.annotation.kind,
-      { ...current.annotation.payload, x: next.x, y: next.y, width: next.width, height: next.height },
-      current.annotation,
-      targetContentId,
-    )
   }
 
   const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -750,11 +909,19 @@ export default function AnnotationLayer({
     const nativeEvents = event.nativeEvent.getCoalescedEvents?.() ?? [event.nativeEvent]
     const points = nativeEvents.map((nativeEvent) => {
       const bounds = event.currentTarget.getBoundingClientRect()
-      return {
+      const point = {
         x: Math.min(1, Math.max(0, (nativeEvent.clientX - bounds.left) / bounds.width)),
         y: Math.min(1, Math.max(0, (nativeEvent.clientY - bounds.top) / bounds.height)),
         pressure: nativeEvent.pressure > 0 ? nativeEvent.pressure : 0.5,
       }
+      if (tool === 'highlighter' && settings.straightLineHighlighter) {
+        const deltaX = point.x - current.start.x
+        const deltaY = point.y - current.start.y
+        return Math.abs(deltaX) >= Math.abs(deltaY)
+          ? { ...point, y: current.start.y }
+          : { ...point, x: current.start.x }
+      }
+      return point
     })
     const next = { ...current, points: [...current.points, ...points] }
     gestureRef.current = next
@@ -775,12 +942,56 @@ export default function AnnotationLayer({
       window.cancelAnimationFrame(liveFrameRef.current)
       liveFrameRef.current = null
     }
-    renderCanvas()
+    if (tool === 'laser') {
+      fadeLaserTrail(current)
+    } else {
+      renderCanvas()
+    }
     if (event.type === 'pointercancel') return
 
     const end = pointAt(event)
-    const points = current.points.length > 1 ? [...current.points, end] : current.points
+    const snappedEnd = tool === 'highlighter' && settings.straightLineHighlighter
+      ? Math.abs(end.x - current.start.x) >= Math.abs(end.y - current.start.y)
+        ? { ...end, y: current.start.y }
+        : { ...end, x: current.start.x }
+      : end
+    const points = current.points.length > 1 ? [...current.points, snappedEnd] : current.points
     if (tool === 'eraser') return
+    if (tool === 'lasso') {
+      const selected = annotations.filter((annotation) => {
+        if (!['pencil', 'highlighter'].includes(annotation.kind)) return false
+        const bounds = annotationBounds(annotation)
+        if (!bounds) return false
+        return [
+          { x: bounds.left, y: bounds.top, pressure: 0.5 },
+          { x: bounds.right, y: bounds.top, pressure: 0.5 },
+          { x: bounds.right, y: bounds.bottom, pressure: 0.5 },
+          { x: bounds.left, y: bounds.bottom, pressure: 0.5 },
+        ].every((point) => pointInsideLoop(point, points))
+      })
+      if (selected.length) {
+        const bounds = selected.reduce((result, annotation) => {
+          const item = annotationBounds(annotation)
+          if (!item) return result
+          return {
+            left: Math.min(result.left, item.left),
+            top: Math.min(result.top, item.top),
+            right: Math.max(result.right, item.right),
+            bottom: Math.max(result.bottom, item.bottom),
+          }
+        }, { left: 1, top: 1, right: 0, bottom: 0 })
+        setLassoSelection({
+          ids: selected.map((annotation) => annotation.id),
+          bounds: {
+            left: bounds.left * 100,
+            top: bounds.top * 100,
+            width: (bounds.right - bounds.left) * 100,
+            height: (bounds.bottom - bounds.top) * 100,
+          },
+        })
+      } else setLassoSelection(null)
+      return
+    }
     if (tool === 'highlighter' || tool === 'pencil' || tool === 'underline' || tool === 'strikethrough') {
       onCommit(tool, {
         points,
@@ -809,6 +1020,75 @@ export default function AnnotationLayer({
     }
   }
 
+  const startLassoGroupDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
+    lassoDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      dx: 0,
+      dy: 0,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  const moveLassoGroup = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = lassoDragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    drag.dx = event.clientX - drag.startX
+    drag.dy = event.clientY - drag.startY
+    if (lassoDragFrameRef.current === null) {
+      lassoDragFrameRef.current = window.requestAnimationFrame(() => {
+        lassoDragFrameRef.current = null
+        if (lassoGroupRef.current && lassoDragRef.current) {
+          lassoGroupRef.current.style.transform = `translate3d(${lassoDragRef.current.dx}px, ${lassoDragRef.current.dy}px, 0)`
+        }
+      })
+    }
+  }
+
+  const finishLassoGroup = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = lassoDragRef.current
+    try {
+      if (!drag || drag.pointerId !== event.pointerId) return
+      const bounds = canvasRef.current?.getBoundingClientRect()
+      if (lassoSelection && bounds?.width && bounds.height && (drag.dx || drag.dy)) {
+        const dx = drag.dx / bounds.width
+        const dy = drag.dy / bounds.height
+        const updates = annotations
+          .filter((annotation) => lassoSelection.ids.includes(annotation.id))
+          .map((annotation) => ({
+            annotation,
+            payload: {
+              ...annotation.payload,
+              x: typeof annotation.payload.x === 'number' ? annotation.payload.x + dx : undefined,
+              y: typeof annotation.payload.y === 'number' ? annotation.payload.y + dy : undefined,
+              points: Array.isArray(annotation.payload.points)
+                ? annotation.payload.points.map((point) => ({
+                    ...point,
+                    x: point.x + dx,
+                    y: point.y + dy,
+                  }))
+                : undefined,
+            },
+          }))
+        if (onCommitMany) onCommitMany(updates)
+        else updates.forEach(({ annotation, payload }) => onCommit(annotation.kind, payload, annotation))
+      }
+    } finally {
+      if (lassoDragFrameRef.current !== null) {
+        window.cancelAnimationFrame(lassoDragFrameRef.current)
+        lassoDragFrameRef.current = null
+      }
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+      lassoDragRef.current = null
+      setLassoSelection(null)
+    }
+  }
+
   const overlayStyle = {
     pointerEvents: inputActive ? 'auto' as const : 'none' as const,
     touchAction: inputActive ? 'none' : 'auto',
@@ -831,6 +1111,34 @@ export default function AnnotationLayer({
           onPointerUp={finishGesture}
           onPointerCancel={finishGesture}
         />
+        {lassoSelection && (
+          <div
+            ref={lassoGroupRef}
+            className="reader-lasso-selection"
+            style={{
+              left: `${lassoSelection.bounds.left}%`,
+              top: `${lassoSelection.bounds.top}%`,
+              width: `${lassoSelection.bounds.width}%`,
+              height: `${lassoSelection.bounds.height}%`,
+            }}
+            onPointerDown={startLassoGroupDrag}
+            onPointerMove={moveLassoGroup}
+            onPointerUp={finishLassoGroup}
+            onPointerCancel={finishLassoGroup}
+          >
+            <button
+              type="button"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={() => {
+                if (onRemoveMany) onRemoveMany(lassoSelection.ids)
+                else lassoSelection.ids.forEach(onRemove)
+                setLassoSelection(null)
+              }}
+            >
+              Delete
+            </button>
+          </div>
+        )}
         {showAnnotations && annotations.map((annotation) => {
           const isNote = annotation.kind === 'text-note' || annotation.kind === 'sticky-note'
           if (!isNote && annotation.kind !== 'sticker') return null
@@ -856,7 +1164,7 @@ export default function AnnotationLayer({
           return (
             <article
               ref={isSelected ? selectedAnnotationRef : undefined}
-              className={`reader-note-annotation ${annotation.kind === 'sticker' ? 'reader-sticker-annotation' : annotation.kind}${isSelected ? ' is-selected' : ''}`}
+              className={`reader-note-annotation ${annotation.kind === 'sticker' ? 'reader-sticker-annotation reader-select-none' : annotation.kind}${isSelected ? ' is-selected' : ''}`}
               key={annotation.id}
               style={{
                 left: `${transform.x * 100}%`,
@@ -969,14 +1277,15 @@ export default function AnnotationLayer({
       </div>
       {draggedAnnotation && transformPreview?.fixed && createPortal(
         <article
-          className={`reader-note-annotation ${draggedAnnotation.kind === 'sticker' ? 'reader-sticker-annotation' : draggedAnnotation.kind} is-selected reader-drag-preview`}
+          ref={dragPreviewRef}
+          className={`reader-note-annotation ${draggedAnnotation.kind === 'sticker' ? 'reader-sticker-annotation reader-select-none' : draggedAnnotation.kind} is-selected reader-drag-preview`}
           aria-hidden="true"
           style={{
             position: 'fixed',
             zIndex: 120,
-            left: 0,
-            top: 0,
-            transform: `translate3d(${transformPreview.fixed.left}px, ${transformPreview.fixed.top}px, 0)`,
+            left: transformPreview.fixed.left,
+            top: transformPreview.fixed.top,
+            transform: 'translate3d(0px, 0px, 0)',
             willChange: 'transform',
             width: `${transformPreview.fixed.width}px`,
             height: `${transformPreview.fixed.height}px`,

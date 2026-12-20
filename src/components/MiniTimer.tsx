@@ -1,0 +1,237 @@
+import { useEffect, useRef, useState } from 'react'
+import { Clock3, Pause, Play, RotateCcw, Timer, TimerReset } from 'lucide-react'
+
+type TimerMode = 'timer' | 'stopwatch'
+type Position = { left: number; top: number }
+
+const STORAGE_KEY = 'minepdf-mini-timer-position'
+
+function readPosition(): Position {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<Position> | null
+    if (typeof stored?.left === 'number' && typeof stored?.top === 'number') {
+      return {
+        left: Math.max(8, Math.min(window.innerWidth - 180, stored.left)),
+        top: Math.max(8, Math.min(window.innerHeight - 44, stored.top)),
+      }
+    }
+  } catch {
+    // Fall through to the default position.
+  }
+  return { left: Math.max(8, window.innerWidth - 180), top: Math.max(8, window.innerHeight - 58) }
+}
+
+function formatTime(milliseconds: number) {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000))
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+export default function MiniTimer() {
+  const [position, setPosition] = useState<Position>(readPosition)
+  const [expanded, setExpanded] = useState(false)
+  const [mode, setMode] = useState<TimerMode>('timer')
+  const [timerRemaining, setTimerRemaining] = useState(25 * 60 * 1000)
+  const [timerRunning, setTimerRunning] = useState(false)
+  const [stopwatchElapsed, setStopwatchElapsed] = useState(0)
+  const [stopwatchRunning, setStopwatchRunning] = useState(false)
+  const [customMinutes, setCustomMinutes] = useState('25')
+  const [finishedPulse, setFinishedPulse] = useState(false)
+  const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number; moved: boolean } | null>(null)
+  const timerEndRef = useRef(0)
+  const timerRemainingRef = useRef(25 * 60 * 1000)
+  const stopwatchStartRef = useRef(0)
+  const stopwatchElapsedRef = useRef(0)
+  const widgetRef = useRef<HTMLDivElement>(null)
+  const positionRef = useRef(position)
+
+  useEffect(() => {
+    positionRef.current = position
+  }, [position])
+
+  useEffect(() => {
+    if (!expanded) return
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !widgetRef.current?.contains(event.target)) {
+        setExpanded(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setExpanded(false)
+    }
+    window.document.addEventListener('pointerdown', handlePointerDown, true)
+    window.document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.document.removeEventListener('pointerdown', handlePointerDown, true)
+      window.document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [expanded])
+
+  useEffect(() => {
+    if (!timerRunning) return
+    timerEndRef.current = Date.now() + timerRemainingRef.current
+    const tick = () => {
+      const remaining = timerEndRef.current - Date.now()
+      if (remaining <= 0) {
+        timerRemainingRef.current = 0
+        setTimerRemaining(0)
+        setTimerRunning(false)
+        setFinishedPulse(true)
+        window.setTimeout(() => setFinishedPulse(false), 900)
+        try {
+          const audioContext = new AudioContext()
+          const oscillator = audioContext.createOscillator()
+          const gain = audioContext.createGain()
+          oscillator.type = 'sine'
+          oscillator.frequency.setValueAtTime(660, audioContext.currentTime)
+          gain.gain.setValueAtTime(0.08, audioContext.currentTime)
+          gain.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.55)
+          oscillator.connect(gain)
+          gain.connect(audioContext.destination)
+          oscillator.start()
+          oscillator.stop(audioContext.currentTime + 0.55)
+          oscillator.addEventListener('ended', () => void audioContext.close())
+        } catch {
+          // Audio may be blocked by browser policy; the visual pulse still confirms completion.
+        }
+        return
+      }
+      timerRemainingRef.current = remaining
+      setTimerRemaining(remaining)
+    }
+    tick()
+    const interval = window.setInterval(tick, 250)
+    return () => window.clearInterval(interval)
+  }, [timerRunning])
+
+  useEffect(() => {
+    if (!stopwatchRunning) return
+    stopwatchStartRef.current = Date.now() - stopwatchElapsedRef.current
+    const interval = window.setInterval(() => {
+      const elapsed = Date.now() - stopwatchStartRef.current
+      stopwatchElapsedRef.current = elapsed
+      setStopwatchElapsed(elapsed)
+    }, 100)
+    return () => window.clearInterval(interval)
+  }, [stopwatchRunning])
+
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const bounds = widgetRef.current?.getBoundingClientRect()
+    if (!bounds) return
+    dragRef.current = {
+      pointerId: event.pointerId,
+      offsetX: event.clientX - bounds.left,
+      offsetY: event.clientY - bounds.top,
+      moved: false,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    drag.moved = true
+    const nextPosition = {
+      left: Math.max(8, Math.min(window.innerWidth - 180, event.clientX - drag.offsetX)),
+      top: Math.max(8, Math.min(window.innerHeight - 44, event.clientY - drag.offsetY)),
+    }
+    positionRef.current = nextPosition
+    setPosition(nextPosition)
+  }
+
+  const finishDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    try {
+      if (!drag || drag.pointerId !== event.pointerId) return
+      if (!drag.moved) setExpanded((current) => !current)
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(positionRef.current))
+      } catch {
+        // Position persistence is optional.
+      }
+    } finally {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      }
+      dragRef.current = null
+    }
+  }
+
+  const setTimerMinutes = (minutes: number) => {
+    setTimerRunning(false)
+    const next = Math.max(1, minutes) * 60 * 1000
+    timerRemainingRef.current = next
+    setTimerRemaining(next)
+  }
+
+  const resetStopwatch = () => {
+    setStopwatchRunning(false)
+    stopwatchElapsedRef.current = 0
+    setStopwatchElapsed(0)
+  }
+
+  const displayTime = mode === 'timer' ? formatTime(timerRemaining) : formatTime(stopwatchElapsed)
+
+  return (
+    <div
+      ref={widgetRef}
+      className={`mini-timer ${expanded ? 'expanded' : ''} ${finishedPulse ? 'finished' : ''}`}
+      style={{ left: position.left, top: position.top }}
+    >
+      <div
+        className="mini-timer-pill"
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
+        role="button"
+        tabIndex={0}
+        aria-label={`${mode === 'timer' ? 'Timer' : 'Stopwatch'} ${displayTime}. Click to expand.`}
+      >
+        <Clock3 size={14} aria-hidden="true" />
+        <strong>{displayTime}</strong>
+      </div>
+      {expanded && (
+        <div className="mini-timer-popover">
+          <div className="mini-timer-tabs">
+            <button className={mode === 'timer' ? 'active' : ''} onClick={() => setMode('timer')}><Timer size={14} /> Timer</button>
+            <button className={mode === 'stopwatch' ? 'active' : ''} onClick={() => setMode('stopwatch')}><TimerReset size={14} /> Stopwatch</button>
+          </div>
+          {mode === 'timer' ? (
+            <>
+              <div className="mini-timer-presets">
+                {[25, 50, 5].map((minutes) => <button key={minutes} onClick={() => setTimerMinutes(minutes)}>{minutes}m</button>)}
+              </div>
+              <label className="mini-timer-custom">
+                <span>Custom minutes</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="999"
+                  value={customMinutes}
+                  onChange={(event) => setCustomMinutes(event.target.value)}
+                  onBlur={() => setTimerMinutes(Number(customMinutes) || 25)}
+                />
+              </label>
+              <div className="mini-timer-actions">
+                <button onClick={() => setTimerRunning((running) => !running)} aria-label={timerRunning ? 'Pause timer' : 'Start timer'}>
+                  {timerRunning ? <Pause size={15} /> : <Play size={15} />}
+                </button>
+                <button onClick={() => setTimerMinutes(25)} aria-label="Reset timer"><RotateCcw size={15} /></button>
+              </div>
+            </>
+          ) : (
+            <div className="mini-timer-actions">
+              <button onClick={() => setStopwatchRunning((running) => !running)} aria-label={stopwatchRunning ? 'Pause stopwatch' : 'Start stopwatch'}>
+                {stopwatchRunning ? <Pause size={15} /> : <Play size={15} />}
+              </button>
+              <button onClick={resetStopwatch} aria-label="Reset stopwatch"><RotateCcw size={15} /></button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

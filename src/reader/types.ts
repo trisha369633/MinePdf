@@ -13,6 +13,8 @@ export type ReaderTool =
   | 'ellipse'
   | 'arrow'
   | 'line'
+  | 'lasso'
+  | 'laser'
   | 'sticker'
 
 export type ReaderPoint = {
@@ -50,6 +52,7 @@ export type ToolSettings = {
   opacity: number
   eraserSize: number
   fingerDrawing: boolean
+  straightLineHighlighter: boolean
 }
 
 export const initialToolSettings: ToolSettings = {
@@ -59,6 +62,7 @@ export const initialToolSettings: ToolSettings = {
   opacity: 0.36,
   eraserSize: 24,
   fingerDrawing: true,
+  straightLineHighlighter: false,
 }
 
 export function contentIdFor(kind: DocumentKind, pageNumber: number) {

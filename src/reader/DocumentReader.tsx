@@ -1,9 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
+import { PDFDocument as PDFLibDocument, StandardFonts, rgb } from 'pdf-lib'
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
+  Lasso,
+  Pointer,
   Bookmark,
   BookmarkCheck,
   Check,
@@ -87,7 +91,7 @@ GlobalWorkerOptions.workerSrc = pdfWorkerUrl
 type ReaderPopover = 'more' | 'tools' | 'settings' | 'search' | 'bookmarks' | 'stickers' | null
 type StickerCategory = 'emoji' | 'stickers'
 type SaveState = 'loading' | 'saved' | 'saving' | 'failed'
-type SearchHit = { contentId: string; excerpt: string }
+type SearchHit = { contentId: string; excerpt: string; pageMatchIndex: number }
 type DockEdge = 'top' | 'bottom' | 'left' | 'right'
 type DockOrientation = 'horizontal' | 'vertical'
 type DockState = {
@@ -115,6 +119,7 @@ type ReaderProps = {
   onDownload: (document: DocumentRecord) => void
   onRename: (document: DocumentRecord, baseName: string) => Promise<DocumentRecord>
   onThemeChange: (theme: Theme) => void
+  initialPage?: number
 }
 
 const palette = [
@@ -134,9 +139,15 @@ function dockEdgeForPosition(left: number, top: number, width: number, height: n
   const viewportHeight = window.innerHeight
   const centerX = left + width / 2
   const centerY = top + height / 2
-  if (centerX <= viewportWidth * 0.2) return 'left'
-  if (centerX >= viewportWidth * 0.8) return 'right'
+  if (centerX <= viewportWidth * 0.22) return 'left'
+  if (centerX >= viewportWidth * 0.78) return 'right'
   return centerY < viewportHeight / 2 ? 'top' : 'bottom'
+}
+
+function dockEdgeForPointer(clientX: number, clientY: number): DockEdge {
+  if (clientX <= window.innerWidth * 0.22) return 'left'
+  if (clientX >= window.innerWidth * 0.78) return 'right'
+  return clientY < window.innerHeight / 2 ? 'top' : 'bottom'
 }
 
 function orientationForEdge(edge: DockEdge): DockOrientation {
@@ -148,7 +159,8 @@ function readDockState(): DockState | null {
     const stored = localStorage.getItem('minepdf-reader-dock-position')
     if (!stored) return null
     const parsed = JSON.parse(stored) as Partial<DockState>
-    if (typeof parsed.left === 'number' && typeof parsed.top === 'number') {
+    if (typeof parsed.left === 'number' && Number.isFinite(parsed.left) &&
+        typeof parsed.top === 'number' && Number.isFinite(parsed.top)) {
       const edge = parsed.edge === 'top' || parsed.edge === 'bottom' ||
         parsed.edge === 'left' || parsed.edge === 'right'
         ? parsed.edge
@@ -165,15 +177,42 @@ function readDockState(): DockState | null {
   } catch (error) {
     console.error('Could not read the saved reader dock position.', error)
   }
-  return null
+  return defaultDockState(360, 44, 44)
 }
 
-function clampDockState(state: DockState, width: number, height: number): DockState {
+function defaultDockState(width: number, height: number, headerHeight: number): DockState {
   const margin = 8
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin)
+  const maxTop = Math.max(headerHeight + margin, window.innerHeight - height - margin)
+  return {
+    left: Math.max(margin, Math.min(maxLeft, (window.innerWidth - width) / 2)),
+    top: maxTop,
+    edge: 'bottom',
+    orientation: 'horizontal',
+  }
+}
+
+function readerHeaderHeight(reader: HTMLElement | null): number {
+  if (!reader || reader.classList.contains('reader-header-hidden')) return 0
+  return reader.querySelector<HTMLElement>('.reader-header')?.getBoundingClientRect().height ?? 44
+}
+
+function clampDockState(
+  state: DockState,
+  width: number,
+  height: number,
+  headerHeight: number,
+): DockState {
+  const margin = 8
+  const minTop = headerHeight + margin
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin)
+  const maxTop = Math.max(minTop, window.innerHeight - height - margin)
+  const validLeft = Number.isFinite(state.left) ? state.left : (window.innerWidth - width) / 2
+  const validTop = Number.isFinite(state.top) ? state.top : maxTop
   return {
     ...state,
-    left: Math.min(window.innerWidth - width - margin, Math.max(margin, state.left)),
-    top: Math.min(window.innerHeight - height - margin, Math.max(margin, state.top)),
+    left: Math.min(maxLeft, Math.max(margin, validLeft)),
+    top: Math.min(maxTop, Math.max(minTop, validTop)),
   }
 }
 
@@ -183,10 +222,12 @@ function snapDockState(
   top: number,
   width: number,
   height: number,
+  headerHeight: number,
 ): DockState {
   const margin = 8
+  const minTop = headerHeight + margin
   const maxLeft = Math.max(margin, window.innerWidth - width - margin)
-  const maxTop = Math.max(margin, window.innerHeight - height - margin)
+  const maxTop = Math.max(minTop, window.innerHeight - height - margin)
   const centerX = left + width / 2
   const centerY = top + height / 2
   const snappedLeft = edge === 'left'
@@ -195,10 +236,10 @@ function snapDockState(
       ? maxLeft
       : Math.min(maxLeft, Math.max(margin, centerX - width / 2))
   const snappedTop = edge === 'top'
-    ? margin
+    ? minTop
     : edge === 'bottom'
       ? maxTop
-      : Math.min(maxTop, Math.max(margin, centerY - height / 2))
+      : Math.min(maxTop, Math.max(minTop, centerY - height / 2))
   return {
     left: snappedLeft,
     top: snappedTop,
@@ -255,6 +296,8 @@ const secondaryTools: Array<{ id: ReaderTool; label: string; icon: LucideIcon }>
   { id: 'ellipse', label: 'Circle', icon: Circle },
   { id: 'arrow', label: 'Arrow', icon: ArrowRight },
   { id: 'line', label: 'Straight line', icon: ArrowDown },
+  { id: 'lasso', label: 'Lasso select', icon: Lasso },
+  { id: 'laser', label: 'Laser pointer', icon: Pointer },
 ]
 
 function readToolSettings(): ToolSettings {
@@ -271,6 +314,7 @@ function readToolSettings(): ToolSettings {
       opacity: typeof value.opacity === 'number' ? Math.min(0.9, Math.max(0.1, value.opacity)) : initialToolSettings.opacity,
       eraserSize: typeof value.eraserSize === 'number' ? Math.min(80, Math.max(8, value.eraserSize)) : initialToolSettings.eraserSize,
       fingerDrawing: value.fingerDrawing !== false,
+      straightLineHighlighter: value.straightLineHighlighter === true,
     }
   } catch (error) {
     console.error('Could not read saved annotation tool settings.', error)
@@ -337,8 +381,11 @@ function PDFPage({
   settings,
   showAnnotations,
   searchQuery,
+  activeSearchHit,
   onCommit,
+  onCommitMany,
   onRemove,
+  onRemoveMany,
   onCreateNote,
   onEditNote,
   onError,
@@ -353,13 +400,16 @@ function PDFPage({
   settings: ToolSettings
   showAnnotations: boolean
   searchQuery: string
+  activeSearchHit: SearchHit | null
   onCommit: (
     kind: AnnotationKind,
     payload: AnnotationGeometry,
     existing?: ReaderAnnotation,
     targetContentId?: string,
   ) => void
+  onCommitMany: (updates: Array<{ annotation: ReaderAnnotation; payload: AnnotationGeometry }>) => void
   onRemove: (id: string) => void
+  onRemoveMany: (ids: string[]) => void
   onCreateNote: (point: ReaderPoint, kind: 'text-note' | 'sticky-note') => void
   onEditNote: (annotation: ReaderAnnotation) => void
   onError: (message: string) => void
@@ -405,10 +455,35 @@ function PDFPage({
         await Promise.all([renderPromise, textLayer.render()])
         if (searchQuery.trim()) {
           const query = searchQuery.trim().toLocaleLowerCase()
+          let pageMatchIndex = 0
           for (const span of textContainer.querySelectorAll('span')) {
-            if (span.textContent?.toLocaleLowerCase().includes(query)) {
-              span.classList.add('reader-search-hit')
+            const text = span.textContent ?? ''
+            const lowerText = text.toLocaleLowerCase()
+            if (!lowerText.includes(query)) continue
+            const fragment = window.document.createDocumentFragment()
+            let cursor = 0
+            while (cursor < text.length) {
+              const matchStart = lowerText.indexOf(query, cursor)
+              if (matchStart < 0) {
+                fragment.append(text.slice(cursor))
+                break
+              }
+              fragment.append(text.slice(cursor, matchStart))
+              const mark = window.document.createElement('mark')
+              mark.className = 'reader-search-hit'
+              mark.dataset.searchMatchIndex = String(pageMatchIndex)
+              mark.textContent = text.slice(matchStart, matchStart + query.length)
+              if (
+                activeSearchHit?.contentId === contentId &&
+                activeSearchHit.pageMatchIndex === pageMatchIndex
+              ) {
+                mark.classList.add('reader-search-hit-active')
+              }
+              fragment.append(mark)
+              cursor = matchStart + query.length
+              pageMatchIndex += 1
             }
+            span.replaceChildren(fragment)
           }
         }
       } catch (error) {
@@ -426,7 +501,7 @@ function PDFPage({
       textLayer?.cancel()
       textContainer.replaceChildren()
     }
-  }, [onError, page, pageNumber, rotation, searchQuery, zoom])
+  }, [activeSearchHit, contentId, onError, page, pageNumber, rotation, searchQuery, zoom])
 
   return (
     <div
@@ -443,7 +518,9 @@ function PDFPage({
           settings={settings}
           showAnnotations={showAnnotations}
           onCommit={onCommit}
+          onCommitMany={onCommitMany}
           onRemove={onRemove}
+          onRemoveMany={onRemoveMany}
           onCreateNote={onCreateNote}
           onEditNote={onEditNote}
         />
@@ -653,6 +730,7 @@ export default function DocumentReader({
   onDownload,
   onRename,
   onThemeChange,
+  initialPage = 1,
 }: ReaderProps) {
   const document = initialDocument
   const [blob, setBlob] = useState<Blob | null>(null)
@@ -665,7 +743,7 @@ export default function DocumentReader({
   const [isLoading, setIsLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [renderError, setRenderError] = useState('')
-  const [pageNumber, setPageNumber] = useState(1)
+  const [pageNumber, setPageNumber] = useState(() => Math.max(1, initialPage))
   const [zoom, setZoom] = useState(1)
   const [rotation, setRotation] = useState(0)
   const [bookmarks, setBookmarks] = useState<string[]>([])
@@ -692,8 +770,18 @@ export default function DocumentReader({
   const [renameMode, setRenameMode] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [isExporting, setIsExporting] = useState(false)
   const [headerHidden, setHeaderHidden] = useState(false)
-  const [dockState, setDockState] = useState<DockState | null>(readDockState)
+  const [dockState, setDockState] = useState<DockState>(() =>
+    readDockState() ?? defaultDockState(360, 44, 44))
+  const [headerHeight, setHeaderHeight] = useState(44)
+  const [toolsMenuPosition, setToolsMenuPosition] = useState({
+    left: 0,
+    top: 0,
+    bottom: null as number | null,
+    maxHeight: 0,
+  })
+  const toolsMenuRef = useRef<HTMLDivElement>(null)
   const [progressReady, setProgressReady] = useState(false)
   const [historyAvailability, setHistoryAvailability] = useState({
     contentId: '',
@@ -703,13 +791,22 @@ export default function DocumentReader({
   const [stageWidth, setStageWidth] = useState(0)
   const [stageHeight, setStageHeight] = useState(0)
   const readerRef = useRef<HTMLDivElement>(null)
+  const clearSearch = () => {
+    setSearchQuery('')
+    setSearchHits([])
+    setSearchIndex(0)
+    setSearchMessage('')
+  }
   const readerPopoverRef = useClickOutside<HTMLDivElement>(
     'reader-popovers',
     openPopover !== null,
-    () => setOpenPopover(null),
+    () => {
+      setOpenPopover(null)
+      clearSearch()
+    },
     (target) => target instanceof Element && Boolean(
       target.closest(
-        '.reader-menu-anchor, .reader-tool-button, .reader-search-panel, .reader-bookmark-panel, .reader-sticker-popover',
+        '.reader-menu-anchor, .reader-tool-button, .reader-search-panel, .reader-bookmark-panel, .reader-sticker-popover, .reader-tools-menu-fixed, .reader-toolbar-popover-fixed',
       ),
     ),
   )
@@ -740,7 +837,15 @@ export default function DocumentReader({
     scrollLeft: number
     scrollTop: number
   } | null>(null)
-  const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
+  const dragRef = useRef<{
+    pointerId: number
+    offsetX: number
+    offsetY: number
+    dx: number
+    dy: number
+  } | null>(null)
+  const dockDragFrameRef = useRef<number | null>(null)
+  const [isDockDragging, setIsDockDragging] = useState(false)
   const lastScrollTopRef = useRef(0)
   const historyReadyRef = useRef(false)
   const skipHistoryRef = useRef(false)
@@ -752,35 +857,87 @@ export default function DocumentReader({
   const saveVersionRef = useRef(0)
 
   useEffect(() => {
+    setHeaderHeight(readerHeaderHeight(readerRef.current))
+  }, [headerHidden])
+
+  useEffect(() => {
     const clamp = () => {
       const dock = dockRef.current
       if (!dock) return
       const bounds = dock.getBoundingClientRect()
+      dock.style.left = '0px'
+      dock.style.top = '0px'
+      dock.style.bottom = 'auto'
+      dock.style.transform = `translate3d(${dockState.left}px, ${dockState.top}px, 0)`
       setDockState((current) => {
-        if (!current) return null
-        const next = clampDockState(current, bounds.width, bounds.height)
+        const next = clampDockState(
+          current,
+          bounds.width,
+          bounds.height,
+          readerHeaderHeight(readerRef.current),
+        )
         return next.left === current.left && next.top === current.top ? current : next
       })
     }
     window.addEventListener('resize', clamp)
     return () => window.removeEventListener('resize', clamp)
+  }, [dockState.left, dockState.top])
+
+  useEffect(() => () => {
+    if (dockDragFrameRef.current !== null) {
+      window.cancelAnimationFrame(dockDragFrameRef.current)
+    }
   }, [])
 
   useEffect(() => {
     const dock = dockRef.current
-    if (!dock || !dockState) return
+    if (!dock) return
     const bounds = dock.getBoundingClientRect()
-    const next = clampDockState(dockState, bounds.width, bounds.height)
+    const next = clampDockState(
+      dockState,
+      bounds.width,
+      bounds.height,
+      readerHeaderHeight(readerRef.current),
+    )
     if (next.left !== dockState.left || next.top !== dockState.top) {
       setDockState(next)
     }
   }, [dockState])
+
+  useEffect(() => {
+    const frame = window.requestAnimationFrame(() => {
+      const dock = dockRef.current
+      if (!dock) return
+      const bounds = dock.getBoundingClientRect()
+      setDockState((current) => clampDockState(
+        current,
+        bounds.width,
+        bounds.height,
+        readerHeaderHeight(readerRef.current),
+      ))
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [dockState.orientation])
   const updateZoom = useCallback((value: number) => {
     zoomRef.current = value
     setZoom(value)
   }, [])
 
   const pageCount = pdf?.numPages ?? pptx?.slides.length ?? (document.fileType === 'docx' ? docxPages.length : 1)
+
+  useEffect(() => {
+    if (!pageCount || document.fileType === 'image') return
+    window.dispatchEvent(new CustomEvent('minepdf-reading-progress', {
+      detail: {
+        fileId: document.id,
+        title: document.displayName,
+        folderId: document.folderId,
+        lastPage: pageNumber,
+        totalPages: pageCount,
+        lastOpenedAt: Date.now(),
+      },
+    }))
+  }, [document.displayName, document.fileType, document.folderId, document.id, pageCount, pageNumber])
   const contentId = getContentId(document, pageNumber)
   const isBookmarked = bookmarks.includes(contentId)
   const canUndo = historyAvailability.contentId === contentId && historyAvailability.canUndo
@@ -802,11 +959,59 @@ export default function DocumentReader({
     setRenderError(message)
   }, [])
   const togglePopover = (name: Exclude<ReaderPopover, null>) => {
+    if (openPopover === 'search' && name !== 'search') clearSearch()
     setOpenPopover((current) => current === name ? null : name)
   }
-  const activateTool = (nextTool: ReaderTool) => {
+  const openFixedPopover = (
+    name: Exclude<ReaderPopover, null>,
+    event: React.MouseEvent<HTMLButtonElement>,
+    menuWidth: number,
+  ) => {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const edge = dockState?.edge ?? 'bottom'
+    const gap = 12
+    const safeMargin = 16
+    const minTop = headerHeight + safeMargin
+    const dockRect = dockRef.current?.getBoundingClientRect()
+    const left = edge === 'left'
+      ? bounds.right + gap
+      : edge === 'right'
+        ? bounds.left - menuWidth - gap
+        : bounds.right - menuWidth
+    const top = edge === 'top' ? bounds.bottom + gap : bounds.top
+    const bottom = edge === 'bottom' && dockRect
+      ? window.innerHeight - dockRect.top + gap
+      : null
+    const maxHeight = edge === 'bottom' && dockRect
+      ? Math.max(120, dockRect.top - headerHeight - 24)
+      : Math.max(120, window.innerHeight - minTop - 32)
+    setToolsMenuPosition({
+      left: Math.max(12, Math.min(left, window.innerWidth - menuWidth - 12)),
+      top: Math.max(minTop, Math.min(top, window.innerHeight - safeMargin)),
+      bottom,
+      maxHeight,
+    })
+    setOpenPopover((current) => current === name ? null : name)
+  }
+
+  useLayoutEffect(() => {
+    if (openPopover !== 'tools' && openPopover !== 'settings' && openPopover !== 'stickers') return
+    const popover = toolsMenuRef.current
+    if (!popover) return
+    const popoverHeight = popover.getBoundingClientRect().height
+    const safeMargin = 16
+    const minTop = headerHeight + safeMargin
+    const maxTop = Math.max(minTop, window.innerHeight - popoverHeight - safeMargin)
+    setToolsMenuPosition((current) => ({
+      ...current,
+      top: Math.max(minTop, Math.min(current.top, maxTop)),
+    }))
+  }, [headerHeight, openPopover])
+
+  const activateTool = (nextTool: ReaderTool, event?: React.MouseEvent<HTMLButtonElement>) => {
     if (tool === nextTool && (nextTool === 'pencil' || nextTool === 'highlighter' || nextTool === 'eraser')) {
-      togglePopover('settings')
+      if (event) openFixedPopover('settings', event, 240)
+      else togglePopover('settings')
       return
     }
     setTool(nextTool)
@@ -1301,6 +1506,27 @@ export default function DocumentReader({
     if (next.length !== current.length) setAnnotationsForPage(targetContentId, next, true)
   }, [setAnnotationsForPage])
 
+  const removeAnnotationsMany = useCallback((targetContentId: string, ids: string[]) => {
+    const current = annotationRef.current[targetContentId] ?? []
+    const selected = new Set(ids)
+    const next = current.filter((annotation) => !selected.has(annotation.id))
+    setAnnotationsForPage(targetContentId, next, true)
+  }, [setAnnotationsForPage])
+
+  const commitAnnotationMany = useCallback((
+    targetContentId: string,
+    updates: Array<{ annotation: ReaderAnnotation; payload: AnnotationGeometry }>,
+  ) => {
+    const current = annotationRef.current[targetContentId] ?? []
+    const next = current.map((annotation) => {
+      const update = updates.find((item) => item.annotation.id === annotation.id)
+      return update
+        ? { ...annotation, payload: update.payload, updatedAt: Date.now() }
+        : annotation
+    })
+    setAnnotationsForPage(targetContentId, next, true)
+  }, [setAnnotationsForPage])
+
   const undo = useCallback(() => {
     const past = historyRef.current.past.get(contentId) ?? []
     if (!past.length) return
@@ -1384,11 +1610,14 @@ export default function DocumentReader({
 
   useEffect(() => {
     const handler = () => onTextSelect()
+    const clearSelection = () => setSelection(null)
     window.document.addEventListener('mouseup', handler)
     window.document.addEventListener('touchend', handler)
+    window.addEventListener('reader-clear-text-selection', clearSelection)
     return () => {
       window.document.removeEventListener('mouseup', handler)
       window.document.removeEventListener('touchend', handler)
+      window.removeEventListener('reader-clear-text-selection', clearSelection)
     }
   }, [onTextSelect])
 
@@ -1481,12 +1710,17 @@ export default function DocumentReader({
           const text = content.items
             .map((item) => ('str' in item ? item.str : ''))
             .join(' ')
-          if (text.toLocaleLowerCase().includes(query)) {
-            const matchIndex = text.toLocaleLowerCase().indexOf(query)
+          const lowerText = text.toLocaleLowerCase()
+          let matchIndex = lowerText.indexOf(query)
+          let pageMatchIndex = 0
+          while (matchIndex >= 0) {
             hits.push({
               contentId: getContentId(document, index),
               excerpt: text.slice(Math.max(0, matchIndex - 48), matchIndex + query.length + 72).trim(),
+              pageMatchIndex,
             })
+            pageMatchIndex += 1
+            matchIndex = lowerText.indexOf(query, matchIndex + query.length)
           }
         }
       } else if (document.fileType === 'pptx' && pptx) {
@@ -1497,6 +1731,7 @@ export default function DocumentReader({
             hits.push({
               contentId: getContentId(document, index + 1),
               excerpt: text.slice(Math.max(0, matchIndex - 48), matchIndex + query.length + 72).trim(),
+              pageMatchIndex: 0,
             })
           }
         })
@@ -1508,6 +1743,7 @@ export default function DocumentReader({
             hits.push({
               contentId: getContentId(document, index + 1),
               excerpt: text.slice(Math.max(0, matchIndex - 48), matchIndex + query.length + 72).trim(),
+              pageMatchIndex: 0,
             })
           }
         })
@@ -1530,6 +1766,19 @@ export default function DocumentReader({
     goToPage(pageNumberFromContentId(searchHits[next].contentId))
   }
 
+  useEffect(() => {
+    if (!searchHits.length || !searchQuery.trim()) return
+    const activeHit = searchHits[searchIndex]
+    if (!activeHit) return
+    const timeout = window.setTimeout(() => {
+      const mark = readerRef.current?.querySelector<HTMLElement>(
+        `[data-reader-content-id="${activeHit.contentId}"] mark[data-search-match-index="${activeHit.pageMatchIndex}"].reader-search-hit-active`,
+      )
+      mark?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' })
+    }, 120)
+    return () => window.clearTimeout(timeout)
+  }, [pageNumber, searchHits, searchIndex, searchQuery])
+
   const copySelection = async () => {
     if (!selection) return
     try {
@@ -1542,27 +1791,213 @@ export default function DocumentReader({
     }
   }
 
-  const exportBackup = () => {
-    const backup = {
-      format: 'minepdf-annotations',
-      version: 1,
-      document: {
-        id: document.id,
-        originalFilename: document.originalFilename,
-        fileType: document.fileType,
-        size: document.size,
-      },
-      exportedAt: new Date().toISOString(),
-      annotations: Object.values(annotationRef.current).flat(),
-      progress: { contentId, bookmarks, zoom, rotation },
-    }
-    const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' }))
-    const link = window.document.createElement('a')
-    link.href = url
-    link.download = `${documentBaseName(document)}-minepdf-annotations.json`
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  const exportAnnotatedPdf = async () => {
+    if (isExporting || document.fileType !== 'pdf' || !blob) return
+    setIsExporting(true)
     setOpenPopover(null)
+    try {
+      const pdfDocument = await PDFLibDocument.load(await blob.arrayBuffer())
+      const font = await pdfDocument.embedFont(StandardFonts.Helvetica)
+      const annotations = Object.values(annotationRef.current).flat()
+      const parseColor = (value: unknown, fallback = '#000000') => {
+        const hex = typeof value === 'string' ? value : fallback
+        const normalized = hex.replace('#', '')
+        const full = normalized.length === 3
+          ? normalized.split('').map((character) => character + character).join('')
+          : normalized.padEnd(6, '0').slice(0, 6)
+        return rgb(
+          parseInt(full.slice(0, 2), 16) / 255,
+          parseInt(full.slice(2, 4), 16) / 255,
+          parseInt(full.slice(4, 6), 16) / 255,
+        )
+      }
+      const annotationsByPage = new Map<number, ReaderAnnotation[]>()
+      for (const annotation of annotations) {
+        const pageNumber = pageNumberFromContentId(annotation.contentId)
+        const pageAnnotations = annotationsByPage.get(pageNumber) ?? []
+        pageAnnotations.push(annotation)
+        annotationsByPage.set(pageNumber, pageAnnotations)
+      }
+      for (const [pageNumber, pageAnnotations] of annotationsByPage) {
+        const page = pdfDocument.getPage(pageNumber - 1)
+        const { width, height } = page.getSize()
+        for (const annotation of pageAnnotations) {
+          const payload = annotation.payload
+          const x = typeof payload.x === 'number' ? payload.x : 0
+          const y = typeof payload.y === 'number' ? payload.y : 0
+          const annotationWidth = typeof payload.width === 'number' ? payload.width : 0.1
+          const annotationHeight = typeof payload.height === 'number' ? payload.height : 0.1
+          const color = parseColor(payload.color)
+          if (annotation.kind === 'pencil' || annotation.kind === 'highlighter') {
+            const points = Array.isArray(payload.points)
+              ? payload.points.filter((point): point is ReaderPoint =>
+                  Boolean(point && typeof point === 'object' && typeof point.x === 'number' && typeof point.y === 'number'))
+              : []
+            const normalizedThickness = payload.normalizedThickness === true
+            const thickness = typeof payload.thickness === 'number'
+              ? normalizedThickness ? payload.thickness * width : payload.thickness
+              : 2
+            for (let index = 1; index < points.length; index += 1) {
+              const from = points[index - 1]
+              const to = points[index]
+              page.drawLine({
+                start: { x: from.x * width, y: height - from.y * height },
+                end: { x: to.x * width, y: height - to.y * height },
+                thickness,
+                color,
+                opacity: annotation.kind === 'highlighter'
+                  ? typeof payload.opacity === 'number' ? payload.opacity : 0.35
+                  : typeof payload.opacity === 'number' ? payload.opacity : 1,
+              })
+            }
+          } else if (
+            annotation.kind === 'rectangle' ||
+            annotation.kind === 'ellipse' ||
+            annotation.kind === 'arrow' ||
+            annotation.kind === 'line'
+          ) {
+            const shapeThickness = typeof payload.thickness === 'number'
+              ? payload.normalizedThickness ? payload.thickness * width : payload.thickness
+              : 2
+            const shapeColor = parseColor(payload.color)
+            const shapeX = x * width
+            const shapeY = height - (y + annotationHeight) * height
+            const shapeWidth = annotationWidth * width
+            const shapeHeight = annotationHeight * height
+            if (annotation.kind === 'rectangle') {
+              page.drawRectangle({
+                x: shapeX,
+                y: shapeY,
+                width: shapeWidth,
+                height: shapeHeight,
+                borderColor: shapeColor,
+                borderWidth: shapeThickness,
+              })
+            } else if (annotation.kind === 'ellipse') {
+              page.drawEllipse({
+                x: shapeX + shapeWidth / 2,
+                y: shapeY + shapeHeight / 2,
+                xScale: Math.abs(shapeWidth / 2),
+                yScale: Math.abs(shapeHeight / 2),
+                borderColor: shapeColor,
+                borderWidth: shapeThickness,
+              })
+            } else {
+              const points = Array.isArray(payload.points)
+                ? payload.points.filter((point): point is ReaderPoint =>
+                    Boolean(point && typeof point === 'object' && typeof point.x === 'number' && typeof point.y === 'number'))
+                : []
+              if (points.length > 1) {
+                const from = points[0]
+                const to = points.at(-1)!
+                const start = { x: from.x * width, y: height - from.y * height }
+                const end = { x: to.x * width, y: height - to.y * height }
+                page.drawLine({
+                  start,
+                  end,
+                  thickness: shapeThickness,
+                  color: shapeColor,
+                })
+                if (annotation.kind === 'arrow') {
+                  const angle = Math.atan2(end.y - start.y, end.x - start.x)
+                  const head = 10 + shapeThickness
+                  page.drawLine({
+                    start: end,
+                    end: {
+                      x: end.x - head * Math.cos(angle - Math.PI / 6),
+                      y: end.y - head * Math.sin(angle - Math.PI / 6),
+                    },
+                    thickness: shapeThickness,
+                    color: shapeColor,
+                  })
+                  page.drawLine({
+                    start: end,
+                    end: {
+                      x: end.x - head * Math.cos(angle + Math.PI / 6),
+                      y: end.y - head * Math.sin(angle + Math.PI / 6),
+                    },
+                    thickness: shapeThickness,
+                    color: shapeColor,
+                  })
+                }
+              }
+            }
+          } else if (annotation.kind === 'sticker') {
+            const canvas = window.document.createElement('canvas')
+            const scale = 3
+            canvas.width = Math.max(1, Math.round(annotationWidth * width * scale))
+            canvas.height = Math.max(1, Math.round(annotationHeight * height * scale))
+            const context = canvas.getContext('2d')
+            if (context) {
+              context.scale(scale, scale)
+              context.textAlign = 'center'
+              context.textBaseline = 'middle'
+              context.font = `${Math.floor(Math.min(canvas.width / scale, canvas.height / scale) * 0.68)}px sans-serif`
+              context.fillText(typeof payload.sticker === 'string' ? payload.sticker : '⭐', canvas.width / scale / 2, canvas.height / scale / 2)
+              const png = await new Promise<Uint8Array>((resolve, reject) => {
+                canvas.toBlob(async (blobValue) => {
+                  if (!blobValue) return reject(new Error('Could not render the sticker.'))
+                  resolve(new Uint8Array(await blobValue.arrayBuffer()))
+                }, 'image/png')
+              })
+              const image = await pdfDocument.embedPng(png)
+              page.drawImage(image, {
+                x: x * width,
+                y: height - (y + annotationHeight) * height,
+                width: annotationWidth * width,
+                height: annotationHeight * height,
+              })
+            }
+          } else if (annotation.kind === 'sticky-note' || annotation.kind === 'text-note') {
+            const boxWidth = annotationWidth * width
+            const boxHeight = annotationHeight * height
+            const boxX = x * width
+            const boxY = height - (y + annotationHeight) * height
+            page.drawRectangle({
+              x: boxX,
+              y: boxY,
+              width: boxWidth,
+              height: boxHeight,
+              color: parseColor(payload.color, '#fff3b0'),
+              borderColor: rgb(0.55, 0.45, 0.25),
+              borderWidth: 0.7,
+              opacity: 0.92,
+            })
+            const text = typeof payload.text === 'string' ? payload.text : ''
+            const fontSize = Math.max(7, Math.min(12, boxHeight / 8))
+            const maxCharacters = Math.max(1, Math.floor(boxWidth / (fontSize * 0.55)))
+            const lines = text.split(/\s+/).reduce<string[]>((current, word) => {
+              const last = current.at(-1)
+              if (!last || `${last} ${word}`.length > maxCharacters) current.push(word)
+              else current[current.length - 1] = `${last} ${word}`
+              return current
+            }, [])
+            lines.slice(0, Math.floor(boxHeight / (fontSize * 1.35))).forEach((line, index) => {
+              page.drawText(line, {
+                x: boxX + 5,
+                y: boxY + boxHeight - 8 - index * fontSize * 1.35,
+                size: fontSize,
+                font,
+                color: rgb(0.16, 0.16, 0.16),
+              })
+            })
+          }
+        }
+      }
+      const bytes = await pdfDocument.save()
+      const pdfBytes = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+      const url = URL.createObjectURL(new Blob([pdfBytes], { type: 'application/pdf' }))
+      const link = window.document.createElement('a')
+      link.href = url
+      link.download = `${documentBaseName(document)}-annotated.pdf`
+      link.click()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    } catch (error) {
+      console.error('Could not export the annotated PDF.', error)
+      setRenderError(error instanceof Error ? error.message : 'Could not export this PDF.')
+    } finally {
+      setIsExporting(false)
+    }
   }
 
   const restoreBackup = async (file: File | undefined) => {
@@ -1679,7 +2114,9 @@ export default function DocumentReader({
       showAnnotations={showAnnotations}
       onCommit={(kind, payload, existing, dropTargetContentId) =>
         commitAnnotation(dropTargetContentId ?? targetContentId, kind, payload, existing)}
+      onCommitMany={(updates) => commitAnnotationMany(targetContentId, updates)}
       onRemove={(id) => removeAnnotation(targetContentId, id)}
+      onRemoveMany={(ids) => removeAnnotationsMany(targetContentId, ids)}
       onCreateNote={(point, kind) => openNoteFor(targetContentId, point, kind)}
       onEditNote={(annotation) => openNoteFor(
         targetContentId,
@@ -1698,7 +2135,17 @@ export default function DocumentReader({
     .map((bookmark) => ({ id: bookmark, page: pageNumberFromContentId(bookmark) }))
     .sort((left, right) => left.page - right.page)
   const renderToolSettings = () => (
-    <div className="reader-settings-popover">
+    <div
+      ref={toolsMenuRef}
+      className="reader-settings-popover reader-toolbar-popover-fixed"
+      data-theme={theme}
+      style={{
+        left: toolsMenuPosition.left,
+        top: toolsMenuPosition.bottom === null ? toolsMenuPosition.top : 'auto',
+        bottom: toolsMenuPosition.bottom ?? 'auto',
+        maxHeight: toolsMenuPosition.maxHeight,
+      }}
+    >
       <strong>{tool === 'eraser' ? 'Eraser settings' : 'Tool settings'}</strong>
       {tool !== 'eraser' && (
         <>
@@ -1725,6 +2172,17 @@ export default function DocumentReader({
                   : { ...current, thickness })
               }}
             />
+          </label>
+          <label className="reader-finger-mode">
+            <input
+              type="checkbox"
+              checked={settings.straightLineHighlighter}
+              onChange={(event) => setSettings((current) => ({
+                ...current,
+                straightLineHighlighter: event.target.checked,
+              }))}
+            />
+            Straight Line
           </label>
         </>
       )}
@@ -1769,61 +2227,115 @@ export default function DocumentReader({
     setOpenPopover(null)
   }
   const startDockDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault()
+    event.stopPropagation()
     const dock = dockRef.current
     if (!dock) return
     const bounds = dock.getBoundingClientRect()
+    dock.style.left = '0px'
+    dock.style.top = '0px'
+    dock.style.bottom = 'auto'
+    dock.style.transform = `translate3d(${dockState.left}px, ${dockState.top}px, 0)`
     dragRef.current = {
       pointerId: event.pointerId,
       offsetX: event.clientX - bounds.left,
       offsetY: event.clientY - bounds.top,
+      dx: 0,
+      dy: 0,
     }
+    dock.classList.add('reader-dock-dragging')
+    dock.style.willChange = 'transform'
+    dock.style.backdropFilter = 'none'
+    setIsDockDragging(true)
     event.currentTarget.setPointerCapture(event.pointerId)
   }
   const moveDock = (event: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current
     const dock = dockRef.current
     if (!drag || drag.pointerId !== event.pointerId || !dock) return
-    const bounds = dock.getBoundingClientRect()
-    const left = Math.min(
-      window.innerWidth - bounds.width - 8,
-      Math.max(8, event.clientX - drag.offsetX),
-    )
-    const top = Math.min(
-      window.innerHeight - bounds.height - 8,
-      Math.max(8, event.clientY - drag.offsetY),
-    )
-    const edge = dockEdgeForPosition(left, top, bounds.width, bounds.height)
-    setDockState({
-      left,
-      top,
-      edge,
-      orientation: orientationForEdge(edge),
-    })
+    const dockRect = dock.getBoundingClientRect()
+    const margin = 8
+    const minX = margin
+    const maxX = Math.max(margin, window.innerWidth - dockRect.width - margin)
+    const minY = headerHeight + margin
+    const maxY = Math.max(minY, window.innerHeight - dockRect.height - margin)
+    drag.dx = Math.max(minX, Math.min(maxX, event.clientX - drag.offsetX))
+    drag.dy = Math.max(minY, Math.min(maxY, event.clientY - drag.offsetY))
+    if (dockDragFrameRef.current === null) {
+      dockDragFrameRef.current = window.requestAnimationFrame(() => {
+        dockDragFrameRef.current = null
+        const current = dragRef.current
+        if (!current || !dockRef.current) return
+        dockRef.current.style.transform = `translate3d(${current.dx}px, ${current.dy}px, 0)`
+      })
+    }
   }
   const finishDockDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
-    if (dragRef.current?.pointerId !== event.pointerId) return
-    dragRef.current = null
-    event.currentTarget.releasePointerCapture(event.pointerId)
-    const dock = dockRef.current
-    if (dock) {
-      const bounds = dock.getBoundingClientRect()
-      const edge = dockEdgeForPosition(bounds.left, bounds.top, bounds.width, bounds.height)
-      const snapped = snapDockState(edge, bounds.left, bounds.top, bounds.width, bounds.height)
-      setDockState(snapped)
-      try {
-        localStorage.setItem(
-          'minepdf-reader-dock-position',
-          JSON.stringify(snapped),
+    const captureTarget = event.currentTarget
+    try {
+      if (dragRef.current?.pointerId !== event.pointerId) return
+      const dock = dockRef.current
+      if (dock) {
+        const bounds = dock.getBoundingClientRect()
+        const drag = dragRef.current
+        const currentX = drag?.dx ?? bounds.left
+        const currentY = drag?.dy ?? bounds.top
+        const edge = event.type === 'pointercancel'
+          ? dockState?.edge ?? dockEdgeForPosition(
+              currentX,
+              currentY,
+              bounds.width,
+              bounds.height,
+            )
+          : dockEdgeForPointer(event.clientX, event.clientY)
+        const snapped = snapDockState(
+          edge,
+          currentX,
+          currentY,
+          bounds.width,
+          bounds.height,
+          readerHeaderHeight(readerRef.current),
         )
-      } catch (error) {
-        console.error('Could not save the reader dock position.', error)
+        setDockState(snapped)
+        dock.style.left = '0px'
+        dock.style.top = '0px'
+        dock.style.transform = `translate3d(${snapped.left}px, ${snapped.top}px, 0)`
+        dock.style.transition =
+          'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+        try {
+          localStorage.setItem(
+            'minepdf-reader-dock-position',
+            JSON.stringify(snapped),
+          )
+        } catch (error) {
+          console.error('Could not save the reader dock position.', error)
+        }
+      }
+    } finally {
+      if (dockDragFrameRef.current !== null) {
+        window.cancelAnimationFrame(dockDragFrameRef.current)
+        dockDragFrameRef.current = null
+      }
+      dragRef.current = null
+      const dock = dockRef.current
+      if (dock) {
+        dock.style.willChange = ''
+        dock.style.backdropFilter = ''
+        dock.classList.remove('reader-dock-dragging')
+        window.setTimeout(() => {
+          dock.style.transition = ''
+        }, 240)
+      }
+      setIsDockDragging(false)
+      if (captureTarget.hasPointerCapture(event.pointerId)) {
+        captureTarget.releasePointerCapture(event.pointerId)
       }
     }
   }
   const renderStickerPicker = () => {
     const items = stickerCategory === 'emoji' ? emojiItems : stickerItems
     return (
-      <div className="reader-sticker-popover">
+      <div className="reader-sticker-picker-content">
         <strong>Add a sticker</strong>
         <div className="reader-sticker-tabs" role="tablist" aria-label="Sticker categories">
           <button role="tab" aria-selected={stickerCategory === 'emoji'} onClick={() => setStickerCategory('emoji')}>Emojis</button>
@@ -1840,6 +2352,12 @@ export default function DocumentReader({
       </div>
     )
   }
+
+  const activeSecondaryTool = secondaryTools.find((item) => item.id === tool)
+  const hasActiveSecondaryTool = Boolean(activeSecondaryTool)
+
+  const openToolsMenu = (event: React.MouseEvent<HTMLButtonElement>) =>
+    openFixedPopover('tools', event, 210)
 
   return (
     <div
@@ -1928,7 +2446,9 @@ export default function DocumentReader({
                     </button>
                   ))}
                 </div>
-                <button onClick={exportBackup}><Download size={15} /> Export annotation backup</button>
+                <button onClick={() => void exportAnnotatedPdf()} disabled={isExporting}>
+                  <Download size={15} /> {isExporting ? 'Exporting PDF…' : 'Export Annotated PDF'}
+                </button>
                 <button onClick={() => { fileInputRef.current?.click(); setOpenPopover(null) }}><ArrowDown size={15} /> Restore annotation backup</button>
                 {document.fileType === 'image' && <button onClick={() => { setRotation((value) => (value + 90) % 360); setOpenPopover(null) }}><RotateCw size={15} /> Rotate image</button>}
               </div>
@@ -1939,15 +2459,17 @@ export default function DocumentReader({
 
       <div
         className={`reader-toolbar dock-${dockState?.orientation ?? 'horizontal'} dock-edge-${dockState?.edge ?? 'bottom'}`}
+        data-dragging={isDockDragging}
         ref={dockRef}
         data-dock-edge={dockState?.edge ?? 'bottom'}
         data-dock-orientation={dockState?.orientation ?? 'horizontal'}
-        style={dockState ? {
-          left: dockState.left,
-          top: dockState.top,
+        style={dockState ? ({
+          left: 0,
+          top: 0,
           bottom: 'auto',
-          transform: 'none',
-        } : undefined}
+          transform: `translate3d(${dockState.left}px, ${dockState.top}px, 0)`,
+          '--reader-header-height': `${headerHeight}px`,
+        } as CSSProperties) : undefined}
       >
         <button
           type="button"
@@ -1966,7 +2488,7 @@ export default function DocumentReader({
             <button
               key={id}
               className={`reader-tool-button ${tool === id ? 'active' : ''}`}
-              onClick={() => activateTool(id)}
+              onClick={(event) => activateTool(id, event)}
               aria-label={label}
               aria-pressed={tool === id}
               title={label}
@@ -1975,11 +2497,27 @@ export default function DocumentReader({
             </button>
           ))}
           <div className="reader-menu-anchor">
-            <button className={`reader-tool-button ${openPopover === 'tools' ? 'active' : ''}`} onClick={() => togglePopover('tools')} aria-label="More annotation tools" aria-expanded={openPopover === 'tools'} title="More tools">
+            <button
+              className={`reader-tool-button ${openPopover === 'tools' ? 'active' : ''} ${hasActiveSecondaryTool ? 'reader-secondary-tool-active' : ''}`}
+              onClick={openToolsMenu}
+              aria-label="More annotation tools"
+              aria-expanded={openPopover === 'tools'}
+              title="More tools"
+            >
               <MoreHorizontal size={17} />
             </button>
-            {openPopover === 'tools' && (
-              <div className="reader-tools-menu">
+            {openPopover === 'tools' && createPortal(
+              <div
+                ref={toolsMenuRef}
+                className="reader-tools-menu reader-tools-menu-fixed"
+                data-theme={theme}
+                style={{
+                  left: toolsMenuPosition.left,
+                  top: toolsMenuPosition.bottom === null ? toolsMenuPosition.top : 'auto',
+                  bottom: toolsMenuPosition.bottom ?? 'auto',
+                  maxHeight: toolsMenuPosition.maxHeight,
+                }}
+              >
                 {secondaryTools.map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
@@ -1991,23 +2529,41 @@ export default function DocumentReader({
                     <Icon size={16} /><span>{label}</span>
                   </button>
                 ))}
-              </div>
+              </div>,
+              window.document.body,
             )}
           </div>
-          <div className="reader-menu-anchor reader-tool-settings-anchor">
-            {openPopover === 'settings' && renderToolSettings()}
-          </div>
+          <div className="reader-menu-anchor reader-tool-settings-anchor" />
+          {openPopover === 'settings' && createPortal(
+            renderToolSettings(),
+            window.document.body,
+          )}
           <div className="reader-menu-anchor">
             <button
               className={`reader-tool-button ${openPopover === 'stickers' ? 'active' : ''}`}
-              onClick={() => togglePopover('stickers')}
+              onClick={(event) => openFixedPopover('stickers', event, 282)}
               aria-label="Stickers and emojis"
               aria-expanded={openPopover === 'stickers'}
               title="Stickers and emojis"
             >
               <Smile size={17} />
             </button>
-            {openPopover === 'stickers' && renderStickerPicker()}
+            {openPopover === 'stickers' && createPortal(
+              <div
+                ref={toolsMenuRef}
+                className="reader-sticker-popover reader-toolbar-popover-fixed"
+                data-theme={theme}
+                style={{
+                  left: toolsMenuPosition.left,
+                  top: toolsMenuPosition.bottom === null ? toolsMenuPosition.top : 'auto',
+                  bottom: toolsMenuPosition.bottom ?? 'auto',
+                  maxHeight: toolsMenuPosition.maxHeight,
+                }}
+              >
+                {renderStickerPicker()}
+              </div>,
+              window.document.body,
+            )}
           </div>
         </div>
 
@@ -2015,9 +2571,15 @@ export default function DocumentReader({
           <button className="reader-icon-button" onClick={() => adjustZoom(-0.1)} aria-label="Zoom out" title="Zoom out"><ZoomOut size={17} /></button>
           <span>{Math.round(zoom * 100)}%</span>
           <button className="reader-icon-button" onClick={() => adjustZoom(0.1)} aria-label="Zoom in" title="Zoom in"><ZoomIn size={17} /></button>
-          <button className="reader-fit-button" onClick={fitWidth}>Fit width</button>
-          <button className="reader-fit-button reader-fit-page" onClick={fitPage}>Fit page</button>
-          <button className="reader-fit-button reader-actual-size" onClick={() => updateZoom(1)}>100%</button>
+          <button className="reader-fit-button" onClick={fitWidth} title="Fit width" aria-label="Fit width">
+            <span className="reader-fit-full">Fit width</span><span className="reader-fit-short">FW</span>
+          </button>
+          <button className="reader-fit-button reader-fit-page" onClick={fitPage} title="Fit page" aria-label="Fit page">
+            <span className="reader-fit-full">Fit page</span><span className="reader-fit-short">FP</span>
+          </button>
+          <button className="reader-fit-button reader-actual-size" onClick={() => updateZoom(1)} title="100%" aria-label="100%">
+            <span className="reader-fit-full">100%</span><span className="reader-fit-short">100</span>
+          </button>
         </div>
 
       </div>
@@ -2035,7 +2597,19 @@ export default function DocumentReader({
               <span>{searchIndex + 1} of {searchHits.length} results</span>
               <button onClick={() => stepSearch(-1)} aria-label="Previous search result"><ChevronLeft size={16} /></button>
               <button onClick={() => stepSearch(1)} aria-label="Next search result"><ChevronRight size={16} /></button>
-              <button className="reader-search-close" onClick={() => setOpenPopover(null)} aria-label="Close document search"><X size={16} /></button>
+              <button
+                className="reader-search-close"
+                onClick={() => {
+                  setOpenPopover(null)
+                  setSearchQuery('')
+                  setSearchHits([])
+                  setSearchIndex(0)
+                  setSearchMessage('')
+                }}
+                aria-label="Close document search"
+              >
+                <X size={16} />
+              </button>
             </div>
           )}
         </section>
@@ -2129,9 +2703,12 @@ export default function DocumentReader({
                       settings={settings}
                       showAnnotations={showAnnotations}
                       searchQuery={searchQuery}
+                      activeSearchHit={searchHits[searchIndex] ?? null}
                       onCommit={(kind, payload, existing, dropTargetContentId) =>
                         commitAnnotation(dropTargetContentId ?? pageContentId, kind, payload, existing)}
+                      onCommitMany={(updates) => commitAnnotationMany(pageContentId, updates)}
                       onRemove={(id) => removeAnnotation(pageContentId, id)}
+                      onRemoveMany={(ids) => removeAnnotationsMany(pageContentId, ids)}
                       onCreateNote={(point, kind) => openNoteFor(pageContentId, point, kind)}
                       onEditNote={(annotation) => openNoteFor(pageContentId, {
                         x: typeof annotation.payload.x === 'number' ? annotation.payload.x : 0,

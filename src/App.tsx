@@ -14,6 +14,7 @@ import {
   Home,
   Image as ImageIcon,
   MoreHorizontal,
+  Mountain,
   NotebookPen,
   Presentation,
   Plus,
@@ -21,6 +22,7 @@ import {
   Search,
   Share2,
   Settings2,
+  Sparkles,
   Moon,
   Sun,
   Trash2,
@@ -46,6 +48,7 @@ import type { DocumentKind, DocumentRecord, FolderRecord } from './storage'
 import { useClickOutside } from './hooks/useClickOutside'
 import { MusicControl } from './components/MusicControl'
 import { ThemeSwitcher, type Theme } from './components/ThemeSwitcher'
+import MiniTimer from './components/MiniTimer'
 import { MusicProvider } from './context/MusicContext'
 import './App.css'
 
@@ -82,6 +85,15 @@ type AppHistoryState = {
   dialog: DialogState
   popover: 'search' | 'notifications' | 'install' | null
 }
+type ContinueReadingRecord = {
+  fileId: string
+  title: string
+  folderId: string | null
+  folderName?: string
+  lastPage: number
+  totalPages: number
+  lastOpenedAt: number
+}
 const uploadFormats: Record<string, { mimeType: string; fileType: DocumentKind }> = {
   '.pdf': { mimeType: 'application/pdf', fileType: 'pdf' },
   '.pptx': {
@@ -112,9 +124,11 @@ const navigation: NavigationItem[] = [
 ]
 
 const themeLabels: Record<Theme, string> = {
-  sky: 'Sky Theme',
-  dark: 'Dark Theme',
-  study: 'Study Theme',
+  sky: 'Sky',
+  dark: 'Dark',
+  study: 'Study Warm',
+  green: 'Green Hills',
+  tom: 'Tom & Jerry',
 }
 
 function readStored<T>(key: string, fallback: T): T {
@@ -130,13 +144,25 @@ function readStored<T>(key: string, fallback: T): T {
 function readTheme(): Theme {
   try {
     const stored = localStorage.getItem('minepdf-theme')
-    if (stored === 'dark' || stored === 'study' || stored === 'sky') return stored
+    if (stored === 'dark' || stored === 'study' || stored === 'sky' || stored === 'green' || stored === 'tom') return stored
     if (stored === null) return 'sky'
     const parsed: unknown = JSON.parse(stored)
-    return parsed === 'dark' || parsed === 'study' ? parsed : 'sky'
+    return parsed === 'dark' || parsed === 'study' || parsed === 'sky' || parsed === 'green' || parsed === 'tom'
+      ? parsed
+      : 'sky'
   } catch (error) {
     console.error('Could not read the selected theme.', error)
     return 'sky'
+  }
+
+}
+
+function readContinueReading(): ContinueReadingRecord | null {
+  try {
+    const value = JSON.parse(localStorage.getItem('minepdf-continue-reading') ?? 'null') as ContinueReadingRecord | null
+    return value && typeof value.fileId === 'string' && typeof value.lastPage === 'number' ? value : null
+  } catch {
+    return null
   }
 }
 
@@ -220,12 +246,33 @@ function AppContent() {
   const [noteContent, setNoteContent] = useState('')
   const [documentDraft, setDocumentDraft] = useState('')
   const [readerDocument, setReaderDocument] = useState<DocumentRecord | null>(null)
+  const [readerInitialPage, setReaderInitialPage] = useState(1)
+  const [continueReading, setContinueReading] = useState<ContinueReadingRecord | null>(readContinueReading)
   const [uploadProgress, setUploadProgress] = useState<UploadProgress | null>(null)
   const [showArchivedNotes, setShowArchivedNotes] = useState(false)
   const [toast, setToast] = useState('')
   const [storageReady, setStorageReady] = useState(false)
   const historyReadyRef = useRef(false)
   const skipHistoryEffectRef = useRef(false)
+
+  useEffect(() => {
+    const handleProgress = (event: Event) => {
+      const detail = (event as CustomEvent<ContinueReadingRecord>).detail
+      if (!detail || typeof detail.fileId !== 'string') return
+      const next = {
+        ...detail,
+        folderName: folders.find((folder) => folder.id === detail.folderId)?.name,
+      }
+      setContinueReading(next)
+      try {
+        localStorage.setItem('minepdf-continue-reading', JSON.stringify(next))
+      } catch (error) {
+        console.error('Could not save continue-reading progress.', error)
+      }
+    }
+    window.addEventListener('minepdf-reading-progress', handleProgress)
+    return () => window.removeEventListener('minepdf-reading-progress', handleProgress)
+  }, [folders])
   const isIosInstallDevice = typeof navigator !== 'undefined' && (
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -647,7 +694,8 @@ function AppContent() {
     }
   }
 
-  const openDocument = async (document: DocumentRecord) => {
+  const openDocument = async (document: DocumentRecord, initialPage = 1) => {
+    setReaderInitialPage(initialPage)
     setReaderDocument(document)
   }
 
@@ -885,6 +933,7 @@ function AppContent() {
               onCompleteTask={completeTask}
               onEditNote={openNote}
               onOpenDocument={openDocument}
+              continueReading={continueReading}
               onDownloadDocument={downloadDocument}
               onShareDocument={shareDocument}
               onRenameDocument={openDocumentRename}
@@ -1154,16 +1203,19 @@ function AppContent() {
       {readerDocument && (
         <Suspense fallback={<div className="dialog-backdrop" role="status">Loading reader tools…</div>}>
           <DocumentReader
-            key={readerDocument.id}
+            key={`${readerDocument.id}-${readerInitialPage}`}
             document={documents.find((item) => item.id === readerDocument.id) ?? readerDocument}
             theme={theme}
             onClose={closeReader}
             onDownload={(document) => void downloadDocument(document)}
             onRename={renameFromReader}
             onThemeChange={setTheme}
+            initialPage={readerInitialPage}
           />
         </Suspense>
       )}
+
+      <MiniTimer />
 
       {toast && <div className="toast-message" role="status">{toast}</div>}
     </div>
@@ -1344,6 +1396,7 @@ function HomePage({
   onCompleteTask,
   onEditNote,
   onOpenDocument,
+  continueReading,
   onDownloadDocument,
   onShareDocument,
   onRenameDocument,
@@ -1366,7 +1419,8 @@ function HomePage({
   onViewNotes: () => void
   onCompleteTask: (id: string) => void
   onEditNote: (note: StudyNote) => void
-  onOpenDocument: (document: DocumentRecord) => void
+  onOpenDocument: (document: DocumentRecord, initialPage?: number) => void
+  continueReading: ContinueReadingRecord | null
   onDownloadDocument: (document: DocumentRecord) => void
   onShareDocument: (document: DocumentRecord) => void
   onRenameDocument: (document: DocumentRecord) => void
@@ -1434,6 +1488,48 @@ function HomePage({
           </span>
         </div>
       </section>
+
+      {continueReading && documents.some((document) => document.id === continueReading.fileId) && (
+        <section
+          className="continue-reading-card"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            const document = documents.find((item) => item.id === continueReading.fileId)
+            if (document) onOpenDocument(document, continueReading.lastPage)
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return
+            const document = documents.find((item) => item.id === continueReading.fileId)
+            if (document) onOpenDocument(document, continueReading.lastPage)
+          }}
+        >
+          <div className="continue-reading-icon"><FileText size={20} aria-hidden="true" /></div>
+          <div className="continue-reading-copy">
+            <span className="eyebrow">CONTINUE READING</span>
+            <strong>{continueReading.title}</strong>
+            <div className="continue-reading-meta">
+              {(folders.find((folder) => folder.id === continueReading.folderId)?.name ?? continueReading.folderName) && (
+                <span>{folders.find((folder) => folder.id === continueReading.folderId)?.name ?? continueReading.folderName}</span>
+              )}
+              <span>Page {continueReading.lastPage} of {continueReading.totalPages}</span>
+            </div>
+            <div className="continue-reading-progress" aria-hidden="true">
+              <span style={{ width: `${Math.min(100, continueReading.lastPage / Math.max(1, continueReading.totalPages) * 100)}%` }} />
+            </div>
+          </div>
+          <button
+            className="continue-reading-button"
+            onClick={(event) => {
+              event.stopPropagation()
+              const document = documents.find((item) => item.id === continueReading.fileId)
+              if (document) onOpenDocument(document, continueReading.lastPage)
+            }}
+          >
+            Resume
+          </button>
+        </section>
+      )}
 
       <section className="home-action-row" aria-label="Quick actions">
         <button className="home-action-button" onClick={onCreateFolder}>
@@ -2047,6 +2143,8 @@ function AppearancePage({ theme, onThemeChange }: { theme: Theme; onThemeChange:
     { id: 'sky', description: 'Light, airy blues inspired by open skies.', icon: Cloud },
     { id: 'dark', description: 'A deep, easy-on-the-eyes study space.', icon: Moon },
     { id: 'study', description: 'Warm paper tones for comfortable reading.', icon: Sun },
+    { id: 'green', description: 'Fresh forest tones for calm, focused study.', icon: Mountain },
+    { id: 'tom', description: 'A playful warm cartoon-inspired study space.', icon: Sparkles },
   ]
   return (
     <div className="content-page appearance-page">
