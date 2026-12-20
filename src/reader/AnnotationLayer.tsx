@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 import type { AnnotationKind } from '../storage'
@@ -339,7 +339,7 @@ export default function AnnotationLayer({
   const dragClientYRef = useRef<number | null>(null)
   const selectedAnnotationRef = useRef<HTMLElement>(null)
   const transformMovedRef = useRef(false)
-  const [gesture, setGesture] = useState<ActiveGesture | null>(null)
+  const liveFrameRef = useRef<number | null>(null)
   const [transformPreview, setTransformPreview] = useState<TransformPreview | null>(null)
   const [selection, setSelection] = useState<{ annotationId: string; contentId: string } | null>(null)
   const [canvasSize, setCanvasSize] = useState<CanvasSize>({ width: 0, height: 0, pixelRatio: 1 })
@@ -419,7 +419,7 @@ export default function AnnotationLayer({
     return () => observer.disconnect()
   }, [])
 
-  useEffect(() => {
+  const renderCanvas = useCallback((activeGesture: ActiveGesture | null = null) => {
     const canvas = canvasRef.current
     const context = canvas?.getContext('2d')
     if (!canvas || !context || !canvasSize.width || !canvasSize.height) return
@@ -431,7 +431,7 @@ export default function AnnotationLayer({
         drawAnnotation(context, annotation, canvasSize.width, canvasSize.height)
       }
     }
-    if (gesture && isCanvasAnnotationTool(tool)) {
+    if (activeGesture && isCanvasAnnotationTool(tool)) {
       const preview: ReaderAnnotation = {
         id: 'preview',
         documentId: '',
@@ -439,11 +439,11 @@ export default function AnnotationLayer({
         contentId,
         kind: tool,
         payload: {
-          points: gesture.points,
-          x: Math.min(gesture.start.x, gesture.points.at(-1)?.x ?? gesture.start.x),
-          y: Math.min(gesture.start.y, gesture.points.at(-1)?.y ?? gesture.start.y),
-          width: Math.abs(gesture.start.x - (gesture.points.at(-1)?.x ?? gesture.start.x)),
-          height: Math.abs(gesture.start.y - (gesture.points.at(-1)?.y ?? gesture.start.y)),
+          points: activeGesture.points,
+          x: Math.min(activeGesture.start.x, activeGesture.points.at(-1)?.x ?? activeGesture.start.x),
+          y: Math.min(activeGesture.start.y, activeGesture.points.at(-1)?.y ?? activeGesture.start.y),
+          width: Math.abs(activeGesture.start.x - (activeGesture.points.at(-1)?.x ?? activeGesture.start.x)),
+          height: Math.abs(activeGesture.start.y - (activeGesture.points.at(-1)?.y ?? activeGesture.start.y)),
           color: settings.color,
           thickness: drawingThickness / Math.max(1, canvasSize.width),
           normalizedThickness: true,
@@ -454,7 +454,24 @@ export default function AnnotationLayer({
       }
       drawAnnotation(context, preview, canvasSize.width, canvasSize.height)
     }
-  }, [annotations, canvasSize, contentId, drawingThickness, gesture, settings.color, showAnnotations, tool])
+  }, [annotations, canvasSize, contentId, drawingThickness, settings.color, showAnnotations, tool])
+
+  useEffect(() => {
+    renderCanvas()
+  }, [renderCanvas])
+
+  useEffect(() => {
+    const cancelInk = () => {
+      gestureRef.current = null
+      if (liveFrameRef.current !== null) {
+        window.cancelAnimationFrame(liveFrameRef.current)
+        liveFrameRef.current = null
+      }
+      renderCanvas()
+    }
+    window.addEventListener('reader-cancel-ink', cancelInk)
+    return () => window.removeEventListener('reader-cancel-ink', cancelInk)
+  }, [renderCanvas])
 
   const eraseAt = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const point = pointAt(event)
@@ -699,7 +716,6 @@ export default function AnnotationLayer({
       touchPointersRef.current.add(event.pointerId)
       if (touchPointersRef.current.size > 1) {
         gestureRef.current = null
-        setGesture(null)
         return
       }
     }
@@ -720,7 +736,7 @@ export default function AnnotationLayer({
     event.currentTarget.setPointerCapture(event.pointerId)
     const next = { pointerId: event.pointerId, start: point, points: [point] }
     gestureRef.current = next
-    setGesture(next)
+    renderCanvas(next)
   }
 
   const onPointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -731,9 +747,23 @@ export default function AnnotationLayer({
       eraseAt(event)
       return
     }
-    const next = { ...current, points: [...current.points, pointAt(event)] }
+    const nativeEvents = event.nativeEvent.getCoalescedEvents?.() ?? [event.nativeEvent]
+    const points = nativeEvents.map((nativeEvent) => {
+      const bounds = event.currentTarget.getBoundingClientRect()
+      return {
+        x: Math.min(1, Math.max(0, (nativeEvent.clientX - bounds.left) / bounds.width)),
+        y: Math.min(1, Math.max(0, (nativeEvent.clientY - bounds.top) / bounds.height)),
+        pressure: nativeEvent.pressure > 0 ? nativeEvent.pressure : 0.5,
+      }
+    })
+    const next = { ...current, points: [...current.points, ...points] }
     gestureRef.current = next
-    setGesture(next)
+    if (liveFrameRef.current === null) {
+      liveFrameRef.current = window.requestAnimationFrame(() => {
+        liveFrameRef.current = null
+        renderCanvas(gestureRef.current)
+      })
+    }
   }
 
   const finishGesture = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -741,7 +771,11 @@ export default function AnnotationLayer({
     const current = gestureRef.current
     if (!current || current.pointerId !== event.pointerId) return
     gestureRef.current = null
-    setGesture(null)
+    if (liveFrameRef.current !== null) {
+      window.cancelAnimationFrame(liveFrameRef.current)
+      liveFrameRef.current = null
+    }
+    renderCanvas()
     if (event.type === 'pointercancel') return
 
     const end = pointAt(event)
@@ -777,7 +811,7 @@ export default function AnnotationLayer({
 
   const overlayStyle = {
     pointerEvents: inputActive ? 'auto' as const : 'none' as const,
-    touchAction: inputActive && settings.fingerDrawing ? 'none' : 'auto',
+    touchAction: inputActive ? 'none' : 'auto',
     cursor: cursorForTool(tool, settings.color, settings.eraserSize),
   }
   const draggedAnnotation = transformPreview?.fixed
@@ -848,9 +882,29 @@ export default function AnnotationLayer({
               onPointerCancel={finishTransform}
             >
               {isNote && (
-                <div className="reader-note-header">
+                <button
+                  type="button"
+                  className="reader-note-header"
+                  aria-label="Drag note"
+                  onPointerDown={(event) => {
+                    event.stopPropagation()
+                    startTransform(event, annotation, 'move')
+                  }}
+                  onPointerMove={(event) => {
+                    event.stopPropagation()
+                    moveTransform(event)
+                  }}
+                  onPointerUp={(event) => {
+                    event.stopPropagation()
+                    finishTransform(event)
+                  }}
+                  onPointerCancel={(event) => {
+                    event.stopPropagation()
+                    finishTransform(event)
+                  }}
+                >
                   <strong>{annotation.payload.title || 'Study note'}</strong>
-                </div>
+                </button>
               )}
               {isSelected && (
                 <button
@@ -885,7 +939,7 @@ export default function AnnotationLayer({
                   type="button"
                   className="reader-note-open"
                   onPointerDown={(event) => {
-                    if (isSelected) startTransform(event, annotation, 'move', null, true)
+                    event.stopPropagation()
                   }}
                   onClick={(event) => {
                     event.stopPropagation()
@@ -920,8 +974,10 @@ export default function AnnotationLayer({
           style={{
             position: 'fixed',
             zIndex: 120,
-            left: `${transformPreview.fixed.left}px`,
-            top: `${transformPreview.fixed.top}px`,
+            left: 0,
+            top: 0,
+            transform: `translate3d(${transformPreview.fixed.left}px, ${transformPreview.fixed.top}px, 0)`,
+            willChange: 'transform',
             width: `${transformPreview.fixed.width}px`,
             height: `${transformPreview.fixed.height}px`,
             backgroundColor: draggedAnnotation.kind === 'sticker'
@@ -934,7 +990,7 @@ export default function AnnotationLayer({
           }}
         >
           {(draggedAnnotation.kind === 'text-note' || draggedAnnotation.kind === 'sticky-note') && (
-            <div className="reader-note-header">
+            <div className="reader-note-header" aria-hidden="true">
               <strong>{draggedAnnotation.payload.title || 'Study note'}</strong>
             </div>
           )}

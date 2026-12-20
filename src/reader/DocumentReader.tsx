@@ -15,6 +15,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  GripVertical,
   Hand,
   Highlighter,
   Maximize,
@@ -87,6 +88,14 @@ type ReaderPopover = 'more' | 'tools' | 'settings' | 'search' | 'bookmarks' | 's
 type StickerCategory = 'emoji' | 'stickers'
 type SaveState = 'loading' | 'saved' | 'saving' | 'failed'
 type SearchHit = { contentId: string; excerpt: string }
+type DockEdge = 'top' | 'bottom' | 'left' | 'right'
+type DockOrientation = 'horizontal' | 'vertical'
+type DockState = {
+  left: number
+  top: number
+  edge: DockEdge
+  orientation: DockOrientation
+}
 type NoteDraft = {
   contentId: string
   kind: 'text-note' | 'sticky-note'
@@ -119,6 +128,84 @@ const palette = [
   '#1c2028',
   '#ffffff',
 ]
+
+function dockEdgeForPosition(left: number, top: number, width: number, height: number): DockEdge {
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
+  const centerX = left + width / 2
+  const centerY = top + height / 2
+  if (centerX <= viewportWidth * 0.2) return 'left'
+  if (centerX >= viewportWidth * 0.8) return 'right'
+  return centerY < viewportHeight / 2 ? 'top' : 'bottom'
+}
+
+function orientationForEdge(edge: DockEdge): DockOrientation {
+  return edge === 'left' || edge === 'right' ? 'vertical' : 'horizontal'
+}
+
+function readDockState(): DockState | null {
+  try {
+    const stored = localStorage.getItem('minepdf-reader-dock-position')
+    if (!stored) return null
+    const parsed = JSON.parse(stored) as Partial<DockState>
+    if (typeof parsed.left === 'number' && typeof parsed.top === 'number') {
+      const edge = parsed.edge === 'top' || parsed.edge === 'bottom' ||
+        parsed.edge === 'left' || parsed.edge === 'right'
+        ? parsed.edge
+        : dockEdgeForPosition(parsed.left, parsed.top, 360, 44)
+      return {
+        left: parsed.left,
+        top: parsed.top,
+        edge,
+        orientation: parsed.orientation === 'vertical' || parsed.orientation === 'horizontal'
+          ? parsed.orientation
+          : orientationForEdge(edge),
+      }
+    }
+  } catch (error) {
+    console.error('Could not read the saved reader dock position.', error)
+  }
+  return null
+}
+
+function clampDockState(state: DockState, width: number, height: number): DockState {
+  const margin = 8
+  return {
+    ...state,
+    left: Math.min(window.innerWidth - width - margin, Math.max(margin, state.left)),
+    top: Math.min(window.innerHeight - height - margin, Math.max(margin, state.top)),
+  }
+}
+
+function snapDockState(
+  edge: DockEdge,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+): DockState {
+  const margin = 8
+  const maxLeft = Math.max(margin, window.innerWidth - width - margin)
+  const maxTop = Math.max(margin, window.innerHeight - height - margin)
+  const centerX = left + width / 2
+  const centerY = top + height / 2
+  const snappedLeft = edge === 'left'
+    ? margin
+    : edge === 'right'
+      ? maxLeft
+      : Math.min(maxLeft, Math.max(margin, centerX - width / 2))
+  const snappedTop = edge === 'top'
+    ? margin
+    : edge === 'bottom'
+      ? maxTop
+      : Math.min(maxTop, Math.max(margin, centerY - height / 2))
+  return {
+    left: snappedLeft,
+    top: snappedTop,
+    edge,
+    orientation: orientationForEdge(edge),
+  }
+}
 
 const tools: Array<{ id: ReaderTool; label: string; icon: LucideIcon }> = [
   { id: 'hand', label: 'Hand / select', icon: Hand },
@@ -605,6 +692,8 @@ export default function DocumentReader({
   const [renameMode, setRenameMode] = useState(false)
   const [renameDraft, setRenameDraft] = useState('')
   const [isFullscreen, setIsFullscreen] = useState(false)
+  const [headerHidden, setHeaderHidden] = useState(false)
+  const [dockState, setDockState] = useState<DockState | null>(readDockState)
   const [progressReady, setProgressReady] = useState(false)
   const [historyAvailability, setHistoryAvailability] = useState({
     contentId: '',
@@ -629,17 +718,63 @@ export default function DocumentReader({
     readerPopoverRef.current = element
   }, [readerPopoverRef])
   const stageRef = useRef<HTMLDivElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
   const docxMountRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const annotationRef = useRef<Record<string, ReaderAnnotation[]>>({})
   const imageUrlRef = useRef('')
-  const touchPinchRef = useRef<{ distance: number; zoom: number } | null>(null)
+  const pointerMapRef = useRef(new Map<number, { x: number; y: number }>())
+  const pinchRef = useRef<{
+    distance: number
+    midpoint: { x: number; y: number }
+    zoom: number
+    liveZoom: number
+    scrollLeft: number
+    scrollTop: number
+    wrapper: HTMLElement
+  } | null>(null)
+  const panRef = useRef<{
+    pointerId: number
+    x: number
+    y: number
+    scrollLeft: number
+    scrollTop: number
+  } | null>(null)
+  const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null)
+  const lastScrollTopRef = useRef(0)
+  const historyReadyRef = useRef(false)
+  const skipHistoryRef = useRef(false)
   const zoomRef = useRef(zoom)
   const historyRef = useRef<{ past: Map<string, ReaderAnnotation[][]>; future: Map<string, ReaderAnnotation[][]> }>({
     past: new Map(),
     future: new Map(),
   })
   const saveVersionRef = useRef(0)
+
+  useEffect(() => {
+    const clamp = () => {
+      const dock = dockRef.current
+      if (!dock) return
+      const bounds = dock.getBoundingClientRect()
+      setDockState((current) => {
+        if (!current) return null
+        const next = clampDockState(current, bounds.width, bounds.height)
+        return next.left === current.left && next.top === current.top ? current : next
+      })
+    }
+    window.addEventListener('resize', clamp)
+    return () => window.removeEventListener('resize', clamp)
+  }, [])
+
+  useEffect(() => {
+    const dock = dockRef.current
+    if (!dock || !dockState) return
+    const bounds = dock.getBoundingClientRect()
+    const next = clampDockState(dockState, bounds.width, bounds.height)
+    if (next.left !== dockState.left || next.top !== dockState.top) {
+      setDockState(next)
+    }
+  }, [dockState])
   const updateZoom = useCallback((value: number) => {
     zoomRef.current = value
     setZoom(value)
@@ -840,12 +975,69 @@ export default function DocumentReader({
   }, [])
 
   useEffect(() => {
+    const routeState = window.history.state as
+      | { minepdf?: true; readerDocument?: DocumentRecord; readerOverlay?: boolean }
+      | null
+    if (!historyReadyRef.current) {
+      historyReadyRef.current = true
+      window.history.replaceState(
+        { ...routeState, minepdf: true, readerDocument: document, readerOverlay: false },
+        '',
+        window.location.href,
+      )
+      return
+    }
+    if (skipHistoryRef.current) {
+      skipHistoryRef.current = false
+      return
+    }
+    if (openPopover) {
+      window.history.pushState(
+        { ...routeState, minepdf: true, readerDocument: document, readerOverlay: true },
+        '',
+        window.location.href,
+      )
+    } else if (routeState?.readerOverlay) {
+      window.history.replaceState(
+        { ...routeState, minepdf: true, readerDocument: document, readerOverlay: false },
+        '',
+        window.location.href,
+      )
+    }
+  }, [document, openPopover])
+
+  useEffect(() => {
+    const handlePopState = () => {
+      skipHistoryRef.current = true
+      setOpenPopover(null)
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const handleScroll = () => {
+      const delta = stage.scrollTop - lastScrollTopRef.current
+      if (delta > 8) setHeaderHidden(true)
+      else if (delta < -8 || stage.scrollTop <= 10) setHeaderHidden(false)
+      lastScrollTopRef.current = stage.scrollTop
+    }
+    lastScrollTopRef.current = stage.scrollTop
+    stage.addEventListener('scroll', handleScroll, { passive: true })
+    return () => stage.removeEventListener('scroll', handleScroll)
+  }, [])
+
+  useEffect(() => {
     const shell = readerRef.current
     const stage = stageRef.current
     if (!shell || !stage || document.fileType !== 'pdf') return
 
     const setClampedZoom = (value: number) => {
-      updateZoom(Math.min(3, Math.max(0.5, value)))
+      const next = Math.min(3, Math.max(0.5, value))
+      updateZoom(next)
+      return next
     }
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey) return
@@ -853,20 +1045,99 @@ export default function DocumentReader({
       if (!stage.contains(event.target as Node)) return
       updateZoom(Math.min(3, Math.max(0.5, zoomRef.current * Math.exp(-event.deltaY * 0.002))))
     }
-    const distanceBetween = (touches: TouchList) =>
-      Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
-    const onTouchStart = (event: TouchEvent) => {
-      if (event.touches.length !== 2) return
-      touchPinchRef.current = { distance: distanceBetween(event.touches), zoom: zoomRef.current }
-    }
-    const onTouchMove = (event: TouchEvent) => {
-      const pinch = touchPinchRef.current
-      if (event.touches.length !== 2 || !pinch) return
+    const distanceBetween = (
+      left: { x: number; y: number },
+      right: { x: number; y: number },
+    ) => Math.hypot(left.x - right.x, left.y - right.y)
+    const midpointBetween = (
+      left: { x: number; y: number },
+      right: { x: number; y: number },
+    ) => ({ x: (left.x + right.x) / 2, y: (left.y + right.y) / 2 })
+    const activePageWrapper = () =>
+      stage.querySelector<HTMLElement>(
+        `.reader-page-item[data-reader-page-number="${pageNumber}"]`,
+      )
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') return
       event.preventDefault()
-      setClampedZoom(pinch.zoom * distanceBetween(event.touches) / pinch.distance)
+      pointerMapRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      if (pointerMapRef.current.size === 1 && tool === 'hand') {
+        panRef.current = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          scrollLeft: stage.scrollLeft,
+          scrollTop: stage.scrollTop,
+        }
+      }
+      if (pointerMapRef.current.size === 2) {
+        panRef.current = null
+        window.dispatchEvent(new Event('reader-cancel-ink'))
+        const [left, right] = Array.from(pointerMapRef.current.values())
+        const wrapper = activePageWrapper()
+        if (!wrapper) return
+        pinchRef.current = {
+          distance: distanceBetween(left, right),
+          midpoint: midpointBetween(left, right),
+          zoom: zoomRef.current,
+          liveZoom: zoomRef.current,
+          scrollLeft: stage.scrollLeft,
+          scrollTop: stage.scrollTop,
+          wrapper,
+        }
+        wrapper.style.willChange = 'transform'
+        wrapper.style.transformOrigin = '0 0'
+      }
     }
-    const onTouchEnd = (event: TouchEvent) => {
-      if (event.touches.length < 2) touchPinchRef.current = null
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') return
+      const previous = pointerMapRef.current.get(event.pointerId)
+      if (!previous) return
+      event.preventDefault()
+      pointerMapRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      const pan = panRef.current
+      if (pointerMapRef.current.size === 1 && pan?.pointerId === event.pointerId) {
+        stage.scrollLeft = pan.scrollLeft - (event.clientX - pan.x)
+        stage.scrollTop = pan.scrollTop - (event.clientY - pan.y)
+        return
+      }
+      if (pointerMapRef.current.size >= 2) {
+        const pinch = pinchRef.current
+        if (!pinch) return
+        const [left, right] = Array.from(pointerMapRef.current.values())
+        const midpoint = midpointBetween(left, right)
+        const liveZoom = Math.min(
+          3,
+          Math.max(
+            0.5,
+            pinch.zoom * distanceBetween(left, right) / Math.max(1, pinch.distance),
+          ),
+        )
+        pinch.liveZoom = liveZoom
+        const scale = liveZoom / pinch.zoom
+        const deltaX = midpoint.x - pinch.midpoint.x
+        const deltaY = midpoint.y - pinch.midpoint.y
+        pinch.wrapper.style.transform =
+          `translate3d(${deltaX}px, ${deltaY}px, 0) scale(${scale})`
+        stage.scrollLeft = pinch.scrollLeft - deltaX
+        stage.scrollTop = pinch.scrollTop - deltaY
+      }
+    }
+    const finishPointer = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch') return
+      pointerMapRef.current.delete(event.pointerId)
+      if (panRef.current?.pointerId === event.pointerId) panRef.current = null
+      if (pointerMapRef.current.size < 2 && pinchRef.current) {
+        const pinch = pinchRef.current
+        const targetZoom = pinch.liveZoom
+        pinch.wrapper.style.removeProperty('will-change')
+        pinch.wrapper.style.removeProperty('transform-origin')
+        window.requestAnimationFrame(() => {
+          updateZoom(targetZoom)
+          pinch.wrapper.style.removeProperty('transform')
+        })
+        pinchRef.current = null
+      }
     }
     let gestureZoom = zoomRef.current
     const onGestureStart = (event: Event) => {
@@ -880,22 +1151,22 @@ export default function DocumentReader({
     }
 
     shell.addEventListener('wheel', onWheel, { passive: false, capture: true })
-    stage.addEventListener('touchstart', onTouchStart, { passive: true })
-    stage.addEventListener('touchmove', onTouchMove, { passive: false })
-    stage.addEventListener('touchend', onTouchEnd)
-    stage.addEventListener('touchcancel', onTouchEnd)
+    stage.addEventListener('pointerdown', onPointerDown, { passive: false, capture: true })
+    stage.addEventListener('pointermove', onPointerMove, { passive: false, capture: true })
+    stage.addEventListener('pointerup', finishPointer, { capture: true })
+    stage.addEventListener('pointercancel', finishPointer, { capture: true })
     shell.addEventListener('gesturestart', onGestureStart, { passive: false })
     shell.addEventListener('gesturechange', onGestureChange, { passive: false })
     return () => {
       shell.removeEventListener('wheel', onWheel, true)
-      stage.removeEventListener('touchstart', onTouchStart)
-      stage.removeEventListener('touchmove', onTouchMove)
-      stage.removeEventListener('touchend', onTouchEnd)
-      stage.removeEventListener('touchcancel', onTouchEnd)
+      stage.removeEventListener('pointerdown', onPointerDown, true)
+      stage.removeEventListener('pointermove', onPointerMove, true)
+      stage.removeEventListener('pointerup', finishPointer, true)
+      stage.removeEventListener('pointercancel', finishPointer, true)
       shell.removeEventListener('gesturestart', onGestureStart)
       shell.removeEventListener('gesturechange', onGestureChange)
     }
-  }, [document.fileType, updateZoom])
+  }, [document.fileType, pageNumber, tool, updateZoom])
 
   useEffect(() => {
     if (!['pdf', 'pptx', 'docx'].includes(document.fileType)) return
@@ -1423,7 +1694,6 @@ export default function DocumentReader({
     />
   )
 
-  const activeTool = tools.find((item) => item.id === tool) ?? secondaryTools.find((item) => item.id === tool)
   const visibleBookmarks = bookmarks
     .map((bookmark) => ({ id: bookmark, page: pageNumberFromContentId(bookmark) }))
     .sort((left, right) => left.page - right.page)
@@ -1472,15 +1742,83 @@ export default function DocumentReader({
     </div>
   )
   const placeSticker = (symbol: string) => {
+    const stage = stageRef.current
+    const page = stage?.querySelector<HTMLElement>(
+      `.reader-page-item[data-reader-page-number="${pageNumber}"]`,
+    )
+    let x = 0.45
+    let y = 0.4
+    if (stage && page) {
+      const stageBounds = stage.getBoundingClientRect()
+      const pageBounds = page.getBoundingClientRect()
+      const visibleCenterX = stage.scrollLeft + stage.clientWidth / 2
+      const visibleCenterY = stage.scrollTop + stage.clientHeight / 2
+      const pageLeft = pageBounds.left - stageBounds.left + stage.scrollLeft
+      const pageTop = pageBounds.top - stageBounds.top + stage.scrollTop
+      x = Math.min(0.9, Math.max(0, (visibleCenterX - pageLeft) / pageBounds.width - 0.05))
+      y = Math.min(0.9, Math.max(0, (visibleCenterY - pageTop) / pageBounds.height - 0.05))
+    }
     commitAnnotation(contentId, 'sticker', {
-      x: 0.45,
-      y: 0.4,
+      x,
+      y,
       width: 0.1,
       height: 0.1,
       sticker: symbol,
     })
     setTool('hand')
     setOpenPopover(null)
+  }
+  const startDockDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const dock = dockRef.current
+    if (!dock) return
+    const bounds = dock.getBoundingClientRect()
+    dragRef.current = {
+      pointerId: event.pointerId,
+      offsetX: event.clientX - bounds.left,
+      offsetY: event.clientY - bounds.top,
+    }
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  const moveDock = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const drag = dragRef.current
+    const dock = dockRef.current
+    if (!drag || drag.pointerId !== event.pointerId || !dock) return
+    const bounds = dock.getBoundingClientRect()
+    const left = Math.min(
+      window.innerWidth - bounds.width - 8,
+      Math.max(8, event.clientX - drag.offsetX),
+    )
+    const top = Math.min(
+      window.innerHeight - bounds.height - 8,
+      Math.max(8, event.clientY - drag.offsetY),
+    )
+    const edge = dockEdgeForPosition(left, top, bounds.width, bounds.height)
+    setDockState({
+      left,
+      top,
+      edge,
+      orientation: orientationForEdge(edge),
+    })
+  }
+  const finishDockDrag = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (dragRef.current?.pointerId !== event.pointerId) return
+    dragRef.current = null
+    event.currentTarget.releasePointerCapture(event.pointerId)
+    const dock = dockRef.current
+    if (dock) {
+      const bounds = dock.getBoundingClientRect()
+      const edge = dockEdgeForPosition(bounds.left, bounds.top, bounds.width, bounds.height)
+      const snapped = snapDockState(edge, bounds.left, bounds.top, bounds.width, bounds.height)
+      setDockState(snapped)
+      try {
+        localStorage.setItem(
+          'minepdf-reader-dock-position',
+          JSON.stringify(snapped),
+        )
+      } catch (error) {
+        console.error('Could not save the reader dock position.', error)
+      }
+    }
   }
   const renderStickerPicker = () => {
     const items = stickerCategory === 'emoji' ? emojiItems : stickerItems
@@ -1505,12 +1843,17 @@ export default function DocumentReader({
 
   return (
     <div
-      className={`app-shell reader-shell ${focusMode ? 'reader-focus-mode' : ''}`}
+      className={`app-shell reader-shell ${focusMode ? 'reader-focus-mode' : ''} ${headerHidden ? 'reader-header-hidden' : ''}`}
       data-theme={theme}
+      data-save-state={saveState}
       ref={setReaderRootRef}
     >
       <header className="reader-header">
-        <button className="reader-back-button" onClick={onClose} title="Back to Library">
+        <button
+          className="reader-back-button"
+          onClick={() => openPopover ? setOpenPopover(null) : onClose()}
+          title="Back to Library"
+        >
           <ArrowLeft size={18} /><span>Library</span>
         </button>
         <div className="reader-document-title">
@@ -1540,6 +1883,21 @@ export default function DocumentReader({
           )}
         </div>
         <div className="reader-header-actions">
+          <div className="reader-page-controls reader-header-page-controls">
+            <button className="reader-icon-button" onClick={() => goToPage(pageNumber - 1)} disabled={pageNumber <= 1} aria-label="Previous page or slide" title="Previous page / slide"><ChevronLeft size={17} /></button>
+            <label>
+              <input
+                type="number"
+                min="1"
+                max={Math.max(1, pageCount)}
+                value={pageNumber}
+                onChange={(event) => goToPage(Number(event.target.value))}
+                aria-label={document.fileType === 'pptx' ? 'Slide number' : 'Page number'}
+              />
+              <span>/ {pageCount || '—'}</span>
+            </label>
+            <button className="reader-icon-button" onClick={() => goToPage(pageNumber + 1)} disabled={pageNumber >= pageCount} aria-label="Next page or slide" title="Next page / slide"><ChevronRight size={17} /></button>
+          </div>
           <button className="reader-icon-button" onClick={undo} disabled={!canUndo} aria-label="Undo" title="Undo (⌘/Ctrl+Z)"><Undo2 size={17} /></button>
           <button className="reader-icon-button" onClick={redo} disabled={!canRedo} aria-label="Redo" title="Redo (⌘/Ctrl+Shift+Z)"><Redo2 size={17} /></button>
           <ThemeSwitcher
@@ -1579,7 +1937,29 @@ export default function DocumentReader({
         </div>
       </header>
 
-      <div className="reader-toolbar">
+      <div
+        className={`reader-toolbar dock-${dockState?.orientation ?? 'horizontal'} dock-edge-${dockState?.edge ?? 'bottom'}`}
+        ref={dockRef}
+        data-dock-edge={dockState?.edge ?? 'bottom'}
+        data-dock-orientation={dockState?.orientation ?? 'horizontal'}
+        style={dockState ? {
+          left: dockState.left,
+          top: dockState.top,
+          bottom: 'auto',
+          transform: 'none',
+        } : undefined}
+      >
+        <button
+          type="button"
+          className="reader-dock-handle"
+          aria-label="Drag reader tool dock"
+          onPointerDown={startDockDrag}
+          onPointerMove={moveDock}
+          onPointerUp={finishDockDrag}
+          onPointerCancel={finishDockDrag}
+        >
+          <GripVertical size={15} />
+        </button>
         <button className="reader-icon-button reader-thumb-toggle" onClick={() => setThumbnailsOpen((open) => !open)} aria-label={thumbnailsOpen ? 'Hide page thumbnails' : 'Show page thumbnails'} aria-pressed={thumbnailsOpen} title="Page thumbnails"><PanelLeft size={17} /></button>
         <div className="reader-tool-group" aria-label="Annotation tools">
           {tools.map(({ id, label, icon: Icon }) => (
@@ -1640,23 +2020,6 @@ export default function DocumentReader({
           <button className="reader-fit-button reader-actual-size" onClick={() => updateZoom(1)}>100%</button>
         </div>
 
-        <div className="reader-page-controls">
-          <button className="reader-icon-button" onClick={() => goToPage(pageNumber - 1)} disabled={pageNumber <= 1} aria-label="Previous page or slide" title="Previous page / slide"><ChevronLeft size={17} /></button>
-          <label>
-            <input
-              type="number"
-              min="1"
-              max={Math.max(1, pageCount)}
-              value={pageNumber}
-              onChange={(event) => goToPage(Number(event.target.value))}
-              aria-label={document.fileType === 'pptx' ? 'Slide number' : 'Page number'}
-            />
-            <span>/ {pageCount || '—'}</span>
-          </label>
-          <button className="reader-icon-button" onClick={() => goToPage(pageNumber + 1)} disabled={pageNumber >= pageCount} aria-label="Next page or slide" title="Next page / slide"><ChevronRight size={17} /></button>
-          <button className={`reader-icon-button reader-bookmark-button ${isBookmarked ? 'active' : ''}`} onClick={() => toggleBookmark()} aria-label={isBookmarked ? 'Remove page bookmark' : 'Bookmark this page'} title={isBookmarked ? 'Remove bookmark' : 'Bookmark page'}>{isBookmarked ? <BookmarkCheck size={17} /> : <Bookmark size={17} />}</button>
-          <button className="reader-icon-button reader-fullscreen-button" onClick={() => void toggleFullscreen()} aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'} title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}>{isFullscreen ? <Minimize size={17} /> : <Maximize size={17} />}</button>
-        </div>
       </div>
 
       {openPopover === 'search' && (
@@ -1863,50 +2226,6 @@ export default function DocumentReader({
             </div>
           )}
         </main>
-      </div>
-
-      <nav className="reader-mobile-dock" aria-label="Reader tools">
-        {(['hand', 'highlighter', 'pencil', 'eraser'] as const).map((id) => {
-          const item = tools.find((candidate) => candidate.id === id)
-          if (!item) return null
-          const Icon = item.icon
-          return (
-            <button
-              key={id}
-              className={`reader-tool-button ${tool === id ? 'active' : ''}`}
-              onClick={() => activateTool(id)}
-              aria-label={item.label}
-              aria-pressed={tool === id}
-              title={item.label}
-            >
-              <Icon size={18} />
-            </button>
-          )
-        })}
-        <div className="reader-menu-anchor reader-tool-settings-anchor">
-          {openPopover === 'settings' && renderToolSettings()}
-        </div>
-        <div className="reader-menu-anchor">
-          <button
-            className={`reader-tool-button ${openPopover === 'stickers' ? 'active' : ''}`}
-            onClick={() => togglePopover('stickers')}
-            aria-label="Stickers and emojis"
-            aria-expanded={openPopover === 'stickers'}
-          >
-            <Smile size={18} />
-          </button>
-          {openPopover === 'stickers' && renderStickerPicker()}
-        </div>
-      </nav>
-
-      <div className="reader-footer">
-        <span>{formatKind(document)} · {pageNumber} / {pageCount || '—'}</span>
-        <span>{tool === 'hand' ? 'Hand mode · scroll to read' : `${activeTool?.label ?? 'Annotation'} mode`}</span>
-        <span>{settings.fingerDrawing ? 'Finger drawing enabled' : 'Touch scroll enabled'}</span>
-        <span className={`reader-save-status ${saveState}`} role="status" aria-live="polite">
-          <span className="reader-save-dot" />
-          {saveState === 'loading' ? 'Loading' : saveState === 'saving' ? 'Saving…' : saveState === 'failed' ? 'Save failed' : 'Saved'}
-        </span>
       </div>
 
       <input

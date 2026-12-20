@@ -74,6 +74,14 @@ type DeferredInstallPrompt = Event & {
   prompt: () => Promise<void>
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
 }
+type AppHistoryState = {
+  minepdf: true
+  page: Page
+  activeFolderId: string | null
+  readerDocument: DocumentRecord | null
+  dialog: DialogState
+  popover: 'search' | 'notifications' | 'install' | null
+}
 const uploadFormats: Record<string, { mimeType: string; fileType: DocumentKind }> = {
   '.pdf': { mimeType: 'application/pdf', fileType: 'pdf' },
   '.pptx': {
@@ -146,9 +154,10 @@ function useStoredState<T>(key: string, initialValue: T) {
 
 function greeting() {
   const hour = new Date().getHours()
-  if (hour < 12) return 'Good Morning!'
-  if (hour < 18) return 'Good Afternoon!'
-  return 'Good Evening!'
+  if (hour >= 5 && hour < 12) return 'Good Morning!'
+  if (hour >= 12 && hour < 17) return 'Good Afternoon!'
+  if (hour >= 17 && hour < 21) return 'Good Evening!'
+  return 'Good Night!'
 }
 
 function formatBytes(bytes: number) {
@@ -215,6 +224,8 @@ function AppContent() {
   const [showArchivedNotes, setShowArchivedNotes] = useState(false)
   const [toast, setToast] = useState('')
   const [storageReady, setStorageReady] = useState(false)
+  const historyReadyRef = useRef(false)
+  const skipHistoryEffectRef = useRef(false)
   const isIosInstallDevice = typeof navigator !== 'undefined' && (
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
@@ -239,6 +250,56 @@ function AppContent() {
   useEffect(() => {
     const timeout = window.setTimeout(() => setSplashVisible(false), 3300)
     return () => window.clearTimeout(timeout)
+  }, [])
+
+  useEffect(() => {
+    const buildHistoryState = (): AppHistoryState => ({
+      minepdf: true,
+      page,
+      activeFolderId,
+      readerDocument,
+      dialog,
+      popover,
+    })
+
+    if (!historyReadyRef.current) {
+      historyReadyRef.current = true
+      window.history.replaceState(buildHistoryState(), '', window.location.href)
+      return
+    }
+    if (skipHistoryEffectRef.current) {
+      skipHistoryEffectRef.current = false
+      return
+    }
+
+    const currentState = window.history.state as Partial<AppHistoryState> | null
+    const isOverlayClose =
+      currentState?.minepdf === true &&
+      ((currentState.dialog != null && dialog == null) ||
+        (currentState.popover != null && popover == null))
+    if (isOverlayClose) {
+      window.history.replaceState(buildHistoryState(), '', window.location.href)
+    } else {
+      window.history.pushState(buildHistoryState(), '', window.location.href)
+    }
+  }, [activeFolderId, dialog, page, popover, readerDocument])
+
+  useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as Partial<AppHistoryState> | null
+      if (!state || state.minepdf !== true) return
+      skipHistoryEffectRef.current = true
+      setPage(state.page ?? 'home')
+      setActiveFolderId(state.activeFolderId ?? null)
+      setReaderDocument(state.readerDocument ?? null)
+      setDialog(state.dialog ?? null)
+      setPopover(state.popover ?? null)
+      window.setTimeout(() => {
+        skipHistoryEffectRef.current = false
+      }, 0)
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
   }, [])
 
   useEffect(() => {
@@ -588,6 +649,15 @@ function AppContent() {
 
   const openDocument = async (document: DocumentRecord) => {
     setReaderDocument(document)
+  }
+
+  const closeReader = () => {
+    const currentState = window.history.state as Partial<AppHistoryState> | null
+    if (currentState?.minepdf === true && currentState.readerDocument) {
+      window.history.back()
+    } else {
+      setReaderDocument(null)
+    }
   }
 
   const renameFromReader = async (document: DocumentRecord, baseName: string) => {
@@ -1087,7 +1157,7 @@ function AppContent() {
             key={readerDocument.id}
             document={documents.find((item) => item.id === readerDocument.id) ?? readerDocument}
             theme={theme}
-            onClose={() => setReaderDocument(null)}
+            onClose={closeReader}
             onDownload={(document) => void downloadDocument(document)}
             onRename={renameFromReader}
             onThemeChange={setTheme}
@@ -1304,7 +1374,35 @@ function HomePage({
   onMoveDocument: (document: DocumentRecord, folderId: string | null) => void
   storageReady: boolean
 }) {
+  const [currentGreeting, setCurrentGreeting] = useState(greeting)
+  useEffect(() => {
+    const updateGreeting = () => setCurrentGreeting(greeting())
+    updateGreeting()
+    const interval = window.setInterval(updateGreeting, 60_000)
+    return () => window.clearInterval(interval)
+  }, [])
   const [openFolderMenu, setOpenFolderMenu] = useState<string | null>(null)
+  useEffect(() => {
+    const routeState = window.history.state as { folderMenu?: boolean } | null
+    if (openFolderMenu !== null) {
+      window.history.pushState(
+        { ...routeState, folderMenu: true },
+        '',
+        window.location.href,
+      )
+    } else if (routeState?.folderMenu) {
+      window.history.replaceState(
+        { ...routeState, folderMenu: false },
+        '',
+        window.location.href,
+      )
+    }
+  }, [openFolderMenu])
+  useEffect(() => {
+    const handlePopState = () => setOpenFolderMenu(null)
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
   const folderGridRef = useClickOutside<HTMLDivElement>(
     'home-folder-menus',
     openFolderMenu !== null,
@@ -1321,7 +1419,7 @@ function HomePage({
       <section className="home-overview">
         <div className="home-greeting">
           <span className="eyebrow">YOUR PERSONAL STUDY SPACE</span>
-          <h1>{greeting()}</h1>
+          <h1>{currentGreeting}</h1>
           <p>Your study journey continues here.</p>
         </div>
         <div className="home-stat-pills" aria-label="Library overview">
@@ -1610,6 +1708,31 @@ function FoldersPage({
 }) {
   const [openFolderMenu, setOpenFolderMenu] = useState<string | null>(null)
   const [folderDetailMenuOpen, setFolderDetailMenuOpen] = useState(false)
+  const folderPopoverOpen = openFolderMenu !== null || folderDetailMenuOpen
+  useEffect(() => {
+    const routeState = window.history.state as { folderMenu?: boolean } | null
+    if (folderPopoverOpen) {
+      window.history.pushState(
+        { ...routeState, folderMenu: true },
+        '',
+        window.location.href,
+      )
+    } else if (routeState?.folderMenu) {
+      window.history.replaceState(
+        { ...routeState, folderMenu: false },
+        '',
+        window.location.href,
+      )
+    }
+  }, [folderPopoverOpen])
+  useEffect(() => {
+    const handlePopState = () => {
+      setOpenFolderMenu(null)
+      setFolderDetailMenuOpen(false)
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
   const folderGridRef = useClickOutside<HTMLDivElement>(
     'library-folder-menus',
     openFolderMenu !== null,
