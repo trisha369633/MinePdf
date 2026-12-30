@@ -1290,9 +1290,9 @@ export default function DocumentReader({
         midpoint.y - pinch.initialMidpoint.y,
       )
       if (pinch.mode === 'pending') {
-        if (distanceDelta >= 18) {
+        if (distanceDelta >= 6) {
           pinch.mode = 'pinch'
-        } else if (midMove > 2) {
+        } else if (midMove > 6) {
           pinch.mode = 'pan'
         } else {
           return

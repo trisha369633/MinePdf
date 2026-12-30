@@ -50,14 +50,20 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
     startY: number
     offsetX: number
     offsetY: number
+    originLeft: number
+    originTop: number
+    pendingPosition: Position
   } | null>(null)
   const hasDraggedRef = useRef(false)
+  const dragFrameRef = useRef(0)
   const timerEndRef = useRef(0)
   const timerRemainingRef = useRef(25 * 60 * 1000)
   const stopwatchStartRef = useRef(0)
   const stopwatchElapsedRef = useRef(0)
   const widgetRef = useRef<HTMLDivElement>(null)
   const positionRef = useRef(position)
+
+  useEffect(() => () => window.cancelAnimationFrame(dragFrameRef.current), [])
 
   useEffect(() => {
     positionRef.current = position
@@ -145,14 +151,18 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary) return
-    const bounds = widgetRef.current?.getBoundingClientRect()
+    const bounds = event.currentTarget.getBoundingClientRect()
     if (!bounds) return
+    const origin = positionRef.current
     dragRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       offsetX: event.clientX - bounds.left,
       offsetY: event.clientY - bounds.top,
+      originLeft: origin.left,
+      originTop: origin.top,
+      pendingPosition: origin,
     }
     hasDraggedRef.current = false
   }
@@ -172,8 +182,16 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
       left: event.clientX - drag.offsetX,
       top: event.clientY - drag.offsetY,
     }, readerOpen)
-    positionRef.current = nextPosition
-    setPosition(nextPosition)
+    drag.pendingPosition = nextPosition
+    if (!dragFrameRef.current) {
+      dragFrameRef.current = window.requestAnimationFrame(() => {
+        dragFrameRef.current = 0
+        const widget = widgetRef.current
+        const currentDrag = dragRef.current
+        if (!widget || !currentDrag) return
+        widget.style.transform = `translate3d(${currentDrag.pendingPosition.left - currentDrag.originLeft}px, ${currentDrag.pendingPosition.top - currentDrag.originTop}px, 0)`
+      })
+    }
   }
 
   const finishDrag = (event: React.PointerEvent<HTMLDivElement>, shouldToggle: boolean) => {
@@ -183,8 +201,24 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
       if (!hasDraggedRef.current && shouldToggle) {
         setExpanded((current) => !current)
       } else if (hasDraggedRef.current) {
+        window.cancelAnimationFrame(dragFrameRef.current)
+        dragFrameRef.current = 0
+        const nextPosition = event.type === 'pointerup'
+          ? clampPosition({
+              left: event.clientX - drag.offsetX,
+              top: event.clientY - drag.offsetY,
+            }, readerOpen)
+          : drag.pendingPosition
+        const widget = widgetRef.current
+        if (widget) {
+          widget.style.left = `${nextPosition.left}px`
+          widget.style.top = `${nextPosition.top}px`
+          widget.style.transform = 'none'
+        }
+        positionRef.current = nextPosition
+        setPosition(nextPosition)
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(positionRef.current))
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(nextPosition))
         } catch {
           // Position persistence is optional.
         }
