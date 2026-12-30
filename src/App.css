@@ -93,8 +93,13 @@
   box-shadow: 0 8px 24px rgba(20, 40, 60, 0.16);
   backdrop-filter: blur(var(--glass-blur));
   cursor: grab;
-  touch-action: none;
+  touch-action: manipulation;
   user-select: none;
+}
+
+.mini-timer-pill.dragging {
+  cursor: grabbing;
+  touch-action: none;
 }
 
 .mini-timer-pill strong {

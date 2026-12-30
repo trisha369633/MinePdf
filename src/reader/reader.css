@@ -125,6 +125,7 @@
 
 .reader-header {
   position: absolute;
+  z-index: 30;
   top: 0;
   right: 0;
   left: 0;
@@ -403,12 +404,13 @@
   gap: 12px;
   padding: 5px 8px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: 9999px;
   background: var(--surface);
-  box-shadow: 0 10px 35px rgba(20, 40, 60, 0.2);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
   backdrop-filter: blur(var(--glass-blur));
   transform: translateX(-50%);
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  interpolate-size: allow-keywords;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), max-width 240ms cubic-bezier(0.22, 1, 0.36, 1), max-height 240ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms ease, gap 180ms ease, border-radius 240ms ease;
 }
 
 .reader-toolbar.reader-dock-dragging,
@@ -438,6 +440,47 @@
 
 .reader-toolbar.dock-horizontal {
   animation: reader-dock-layout 180ms ease;
+}
+
+.reader-toolbar.dock-collapsed {
+  width: 44px;
+  min-width: 44px;
+  max-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  max-height: 44px;
+  flex-wrap: nowrap;
+  justify-content: center;
+  gap: 0;
+  padding: 0;
+  border-radius: 50%;
+  overflow: visible;
+}
+
+.reader-dock-collapsed-button {
+  display: grid;
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
+  min-height: 42px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--accent-strong);
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  transition: background-color 160ms ease, color 160ms ease, transform 180ms ease;
+}
+
+.reader-dock-collapsed-button:hover {
+  background: var(--accent-soft);
+  transform: scale(1.04);
+}
+
+.reader-dock-collapsed-button:active {
+  cursor: grabbing;
 }
 
 @keyframes reader-dock-layout {
@@ -537,6 +580,51 @@
   color: var(--accent-strong);
   background: var(--accent-soft);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 15%, transparent);
+}
+
+.reader-tool-group .reader-tool-button {
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  transition: color 180ms ease, border-color 180ms ease, background-color 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reader-tool-group .reader-tool-button::before {
+  position: absolute;
+  z-index: 0;
+  inset: 1px;
+  border-radius: inherit;
+  background: var(--surface-soft);
+  content: '';
+  opacity: 0.55;
+  transform: scale(0.84);
+  transition: background-color 180ms ease, opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reader-tool-group .reader-tool-button > svg {
+  position: relative;
+  z-index: 1;
+}
+
+.reader-tool-group .reader-tool-button:hover::before {
+  opacity: 0.9;
+  transform: scale(0.96);
+}
+
+.reader-tool-group .reader-tool-button.active,
+.reader-tool-group .reader-tool-button.reader-secondary-tool-active {
+  background: transparent;
+}
+
+.reader-tool-group .reader-tool-button.active::before,
+.reader-tool-group .reader-tool-button.reader-secondary-tool-active::before {
+  background: var(--accent-soft);
+  opacity: 1;
+  transform: scale(1);
+}
+
+.reader-tool-group .reader-tool-button.active {
+  transform: scale(1.04);
 }
 
 .reader-fit-button {
@@ -1035,6 +1123,7 @@
 .reader-pdf-pages {
   width: max-content;
   min-width: 100%;
+  gap: 8px;
 }
 
 .reader-pdf-page-wrap,
@@ -1059,6 +1148,10 @@
   color: #1d2730;
   background: #fff;
   box-shadow: 0 6px 28px rgba(0, 0, 0, 0.18);
+}
+
+.reader-pdf-sheet {
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.12);
 }
 
 .reader-pdf-sheet canvas {

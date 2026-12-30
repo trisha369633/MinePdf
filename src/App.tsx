@@ -701,10 +701,22 @@ function AppContent() {
 
   const closeReader = () => {
     const currentState = window.history.state as Partial<AppHistoryState> | null
-    if (currentState?.minepdf === true && currentState.readerDocument) {
+    const hasReaderHistoryEntry =
+      currentState?.minepdf === true &&
+      currentState.readerDocument?.id === readerDocument?.id
+    const closedState: AppHistoryState = {
+      minepdf: true,
+      page,
+      activeFolderId,
+      readerDocument: null,
+      dialog,
+      popover,
+    }
+    window.history.replaceState(closedState, '', window.location.href)
+    skipHistoryEffectRef.current = true
+    setReaderDocument(null)
+    if (hasReaderHistoryEntry) {
       window.history.back()
-    } else {
-      setReaderDocument(null)
     }
   }
 

@@ -36,6 +36,7 @@ function formatTime(milliseconds: number) {
 export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean }) {
   const [position, setPosition] = useState<Position>(() => readPosition(readerOpen))
   const [expanded, setExpanded] = useState(false)
+  const [isDragging, setIsDragging] = useState(false)
   const [mode, setMode] = useState<TimerMode>('timer')
   const [timerRemaining, setTimerRemaining] = useState(25 * 60 * 1000)
   const [timerRunning, setTimerRunning] = useState(false)
@@ -43,7 +44,14 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
   const [stopwatchRunning, setStopwatchRunning] = useState(false)
   const [customMinutes, setCustomMinutes] = useState('25')
   const [finishedPulse, setFinishedPulse] = useState(false)
-  const dragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number; moved: boolean } | null>(null)
+  const dragRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    offsetX: number
+    offsetY: number
+  } | null>(null)
+  const hasDraggedRef = useRef(false)
   const timerEndRef = useRef(0)
   const timerRemainingRef = useRef(25 * 60 * 1000)
   const stopwatchStartRef = useRef(0)
@@ -71,9 +79,10 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
   useEffect(() => {
     if (!expanded) return
     const handlePointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !widgetRef.current?.contains(event.target)) {
-        setExpanded(false)
-      }
+      if (!(event.target instanceof Node)) return
+      const container = widgetRef.current
+      if (container?.contains(event.target)) return
+      setExpanded(false)
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setExpanded(false)
@@ -135,22 +144,30 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
   }, [stopwatchRunning])
 
   const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    event.preventDefault()
+    if (!event.isPrimary) return
     const bounds = widgetRef.current?.getBoundingClientRect()
     if (!bounds) return
     dragRef.current = {
       pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
       offsetX: event.clientX - bounds.left,
       offsetY: event.clientY - bounds.top,
-      moved: false,
     }
-    event.currentTarget.setPointerCapture(event.pointerId)
+    hasDraggedRef.current = false
   }
 
   const moveDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
-    drag.moved = true
+    if (!hasDraggedRef.current) {
+      const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY)
+      if (distance <= 6) return
+      hasDraggedRef.current = true
+      setIsDragging(true)
+      event.currentTarget.setPointerCapture(event.pointerId)
+    }
+    event.preventDefault()
     const nextPosition = clampPosition({
       left: event.clientX - drag.offsetX,
       top: event.clientY - drag.offsetY,
@@ -159,21 +176,26 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
     setPosition(nextPosition)
   }
 
-  const finishDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+  const finishDrag = (event: React.PointerEvent<HTMLDivElement>, shouldToggle: boolean) => {
     const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
     try {
-      if (!drag || drag.pointerId !== event.pointerId) return
-      if (!drag.moved) setExpanded((current) => !current)
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(positionRef.current))
-      } catch {
-        // Position persistence is optional.
+      if (!hasDraggedRef.current && shouldToggle) {
+        setExpanded((current) => !current)
+      } else if (hasDraggedRef.current) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(positionRef.current))
+        } catch {
+          // Position persistence is optional.
+        }
       }
     } finally {
       if (event.currentTarget.hasPointerCapture(event.pointerId)) {
         event.currentTarget.releasePointerCapture(event.pointerId)
       }
       dragRef.current = null
+      hasDraggedRef.current = false
+      setIsDragging(false)
     }
   }
 
@@ -199,11 +221,11 @@ export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean
       style={{ left: position.left, top: position.top }}
     >
       <div
-        className="mini-timer-pill"
+        className={`mini-timer-pill ${isDragging ? 'dragging' : ''}`}
         onPointerDown={startDrag}
         onPointerMove={moveDrag}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
+        onPointerUp={(event) => finishDrag(event, true)}
+        onPointerCancel={(event) => finishDrag(event, false)}
         role="button"
         tabIndex={0}
         aria-label={`${mode === 'timer' ? 'Timer' : 'Stopwatch'} ${displayTime}. Click to expand.`}
