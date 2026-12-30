@@ -1215,7 +1215,7 @@ function AppContent() {
         </Suspense>
       )}
 
-      <MiniTimer />
+      <MiniTimer readerOpen={Boolean(readerDocument)} />
 
       {toast && <div className="toast-message" role="status">{toast}</div>}
     </div>

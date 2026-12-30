@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { PDFDocument as PDFLibDocument, StandardFonts, rgb } from 'pdf-lib'
+import { PDFDocument as PDFLibDocument, StandardFonts, degrees, rgb } from 'pdf-lib'
 import {
   ArrowDown,
   ArrowLeft,
@@ -824,18 +824,10 @@ export default function DocumentReader({
   const pinchRef = useRef<{
     distance: number
     midpoint: { x: number; y: number }
+    origin: { x: number; y: number }
     zoom: number
     liveZoom: number
-    scrollLeft: number
-    scrollTop: number
     wrapper: HTMLElement
-  } | null>(null)
-  const panRef = useRef<{
-    pointerId: number
-    x: number
-    y: number
-    scrollLeft: number
-    scrollTop: number
   } | null>(null)
   const dragRef = useRef<{
     pointerId: number
@@ -1044,7 +1036,7 @@ export default function DocumentReader({
         setAnnotationsByPage(grouped)
         setBlob(savedBlob)
         setPageNumber(pageNumberFromContentId(progress?.contentId))
-        updateZoom(Math.min(3, Math.max(0.5, progress?.zoom ?? 1)))
+        updateZoom(Math.min(4, Math.max(0.4, progress?.zoom ?? 1)))
         setRotation(progress?.rotation ?? 0)
         setBookmarks(progress?.bookmarks ?? [])
         setSaveState('saved')
@@ -1240,15 +1232,15 @@ export default function DocumentReader({
     if (!shell || !stage || document.fileType !== 'pdf') return
 
     const setClampedZoom = (value: number) => {
-      const next = Math.min(3, Math.max(0.5, value))
+      const next = Math.min(4, Math.max(0.4, value))
       updateZoom(next)
       return next
     }
     const onWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) return
+      if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
-      if (!stage.contains(event.target as Node)) return
-      updateZoom(Math.min(3, Math.max(0.5, zoomRef.current * Math.exp(-event.deltaY * 0.002))))
+      event.stopPropagation()
+      setClampedZoom(zoomRef.current * (1 - event.deltaY * 0.0025))
     }
     const distanceBetween = (
       left: { x: number; y: number },
@@ -1264,59 +1256,41 @@ export default function DocumentReader({
       )
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType !== 'touch') return
-      event.preventDefault()
       pointerMapRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      if (pointerMapRef.current.size === 1 && tool === 'hand') {
-        panRef.current = {
-          pointerId: event.pointerId,
-          x: event.clientX,
-          y: event.clientY,
-          scrollLeft: stage.scrollLeft,
-          scrollTop: stage.scrollTop,
-        }
-      }
       if (pointerMapRef.current.size === 2) {
-        panRef.current = null
+        event.preventDefault()
         window.dispatchEvent(new Event('reader-cancel-ink'))
         const [left, right] = Array.from(pointerMapRef.current.values())
         const wrapper = activePageWrapper()
         if (!wrapper) return
+        const midpoint = midpointBetween(left, right)
+        const bounds = wrapper.getBoundingClientRect()
         pinchRef.current = {
           distance: distanceBetween(left, right),
-          midpoint: midpointBetween(left, right),
+          midpoint,
+          origin: { x: midpoint.x - bounds.left, y: midpoint.y - bounds.top },
           zoom: zoomRef.current,
           liveZoom: zoomRef.current,
-          scrollLeft: stage.scrollLeft,
-          scrollTop: stage.scrollTop,
           wrapper,
         }
         wrapper.style.willChange = 'transform'
-        wrapper.style.transformOrigin = '0 0'
+        wrapper.style.transformOrigin = `${midpoint.x - bounds.left}px ${midpoint.y - bounds.top}px`
       }
     }
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType !== 'touch') return
       const previous = pointerMapRef.current.get(event.pointerId)
       if (!previous) return
-      event.preventDefault()
       pointerMapRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-      const pan = panRef.current
-      if (pointerMapRef.current.size === 1 && pan?.pointerId === event.pointerId) {
-        stage.scrollLeft = pan.scrollLeft - (event.clientX - pan.x)
-        stage.scrollTop = pan.scrollTop - (event.clientY - pan.y)
-        return
-      }
       if (pointerMapRef.current.size >= 2) {
+        event.preventDefault()
         const pinch = pinchRef.current
         if (!pinch) return
         const [left, right] = Array.from(pointerMapRef.current.values())
         const midpoint = midpointBetween(left, right)
         const liveZoom = Math.min(
-          3,
-          Math.max(
-            0.5,
-            pinch.zoom * distanceBetween(left, right) / Math.max(1, pinch.distance),
-          ),
+          4,
+          Math.max(0.4, pinch.zoom * distanceBetween(left, right) / Math.max(1, pinch.distance)),
         )
         pinch.liveZoom = liveZoom
         const scale = liveZoom / pinch.zoom
@@ -1324,22 +1298,33 @@ export default function DocumentReader({
         const deltaY = midpoint.y - pinch.midpoint.y
         pinch.wrapper.style.transform =
           `translate3d(${deltaX}px, ${deltaY}px, 0) scale(${scale})`
-        stage.scrollLeft = pinch.scrollLeft - deltaX
-        stage.scrollTop = pinch.scrollTop - deltaY
       }
     }
     const finishPointer = (event: PointerEvent) => {
       if (event.pointerType !== 'touch') return
+      pointerMapRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      const pinch = pinchRef.current
+      const [left, right] = Array.from(pointerMapRef.current.values())
+      const finalMidpoint = pinch && left && right ? midpointBetween(left, right) : null
       pointerMapRef.current.delete(event.pointerId)
-      if (panRef.current?.pointerId === event.pointerId) panRef.current = null
-      if (pointerMapRef.current.size < 2 && pinchRef.current) {
-        const pinch = pinchRef.current
+      if (pointerMapRef.current.size < 2 && pinch) {
         const targetZoom = pinch.liveZoom
-        pinch.wrapper.style.removeProperty('will-change')
-        pinch.wrapper.style.removeProperty('transform-origin')
         window.requestAnimationFrame(() => {
           updateZoom(targetZoom)
           pinch.wrapper.style.removeProperty('transform')
+          pinch.wrapper.style.removeProperty('will-change')
+          pinch.wrapper.style.removeProperty('transform-origin')
+          window.requestAnimationFrame(() => {
+            const bounds = pinch.wrapper.getBoundingClientRect()
+            const anchor = finalMidpoint ?? pinch.midpoint
+            const factor = targetZoom / pinch.zoom
+            const anchorLeft = bounds.left + pinch.origin.x * factor
+            const anchorTop = bounds.top + pinch.origin.y * factor
+            if (stage.scrollWidth > stage.clientWidth) {
+              stage.scrollLeft += anchorLeft - anchor.x
+            }
+            stage.scrollTop += anchorTop - anchor.y
+          })
         })
         pinchRef.current = null
       }
@@ -1371,7 +1356,7 @@ export default function DocumentReader({
       shell.removeEventListener('gesturestart', onGestureStart)
       shell.removeEventListener('gesturechange', onGestureChange)
     }
-  }, [document.fileType, pageNumber, tool, updateZoom])
+  }, [document.fileType, pageNumber, updateZoom])
 
   useEffect(() => {
     if (!['pdf', 'pptx', 'docx'].includes(document.fileType)) return
@@ -1653,7 +1638,7 @@ export default function DocumentReader({
   }
 
   const adjustZoom = useCallback((amount: number) => {
-    updateZoom(Math.min(3, Math.max(0.5, Number((zoomRef.current + amount).toFixed(2)))))
+    updateZoom(Math.min(4, Math.max(0.4, Number((zoomRef.current + amount).toFixed(2)))))
   }, [updateZoom])
 
   const fitWidth = () => {
@@ -1665,7 +1650,7 @@ export default function DocumentReader({
           ? imageSize.width
           : 816
     if (pageWidth > 0 && stageWidth > 40) {
-      updateZoom(Math.min(2.5, Math.max(0.5, (stageWidth - 48) / pageWidth)))
+      updateZoom(Math.min(2.5, Math.max(0.4, (stageWidth - 48) / pageWidth)))
     }
   }
 
@@ -1685,7 +1670,7 @@ export default function DocumentReader({
           ? imageSize.height
           : 1056
     if (pageWidth > 0 && pageHeight > 0 && stageWidth > 40 && stageHeight > 40) {
-      updateZoom(Math.min(2.5, Math.max(0.5, Math.min((stageWidth - 48) / pageWidth, (stageHeight - 48) / pageHeight))))
+      updateZoom(Math.min(2.5, Math.max(0.4, Math.min((stageWidth - 48) / pageWidth, (stageHeight - 48) / pageHeight))))
     }
   }
 
@@ -1941,11 +1926,22 @@ export default function DocumentReader({
                 }, 'image/png')
               })
               const image = await pdfDocument.embedPng(png)
+              const imageWidth = annotationWidth * width
+              const imageHeight = annotationHeight * height
+              const centerX = x * width + imageWidth / 2
+              const centerY = height - (y + annotationHeight) * height + imageHeight / 2
+              const stickerRotation = typeof payload.rotation === 'number'
+                ? ((payload.rotation % 360) + 360) % 360
+                : 0
+              const angle = -stickerRotation * Math.PI / 180
+              const imageX = centerX - (imageWidth / 2 * Math.cos(angle) - imageHeight / 2 * Math.sin(angle))
+              const imageY = centerY - (imageWidth / 2 * Math.sin(angle) + imageHeight / 2 * Math.cos(angle))
               page.drawImage(image, {
-                x: x * width,
-                y: height - (y + annotationHeight) * height,
-                width: annotationWidth * width,
-                height: annotationHeight * height,
+                x: imageX,
+                y: imageY,
+                width: imageWidth,
+                height: imageHeight,
+                rotate: degrees(-stickerRotation),
               })
             }
           } else if (annotation.kind === 'sticky-note' || annotation.kind === 'text-note') {
@@ -2075,6 +2071,20 @@ export default function DocumentReader({
       }
       const target = event.target
       if (target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+      if ((event.metaKey || event.ctrlKey) && document.fileType === 'pdf') {
+        if (event.key === '+' || event.key === '=' || event.key === '-' || event.key === '_') {
+          event.preventDefault()
+          event.stopPropagation()
+          adjustZoom(event.key === '-' || event.key === '_' ? -0.1 : 0.1)
+          return
+        }
+        if (event.key === '0') {
+          event.preventDefault()
+          event.stopPropagation()
+          updateZoom(1)
+          return
+        }
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
         event.preventDefault()
         if (event.shiftKey) redo()
@@ -2102,7 +2112,7 @@ export default function DocumentReader({
     }
     window.document.addEventListener('keydown', handleKeyDown)
     return () => window.document.removeEventListener('keydown', handleKeyDown)
-  }, [adjustZoom, clearConfirmation, goToPage, noteEditor, onClose, openPopover, pageNumber, redo, undo])
+  }, [adjustZoom, clearConfirmation, document.fileType, goToPage, noteEditor, onClose, openPopover, pageNumber, redo, undo, updateZoom])
 
   const renderAnnotationLayer = (targetContentId: string) => (
     <AnnotationLayer
@@ -2201,26 +2211,50 @@ export default function DocumentReader({
   )
   const placeSticker = (symbol: string) => {
     const stage = stageRef.current
-    const page = stage?.querySelector<HTMLElement>(
-      `.reader-page-item[data-reader-page-number="${pageNumber}"]`,
-    )
-    let x = 0.45
-    let y = 0.4
-    if (stage && page) {
-      const stageBounds = stage.getBoundingClientRect()
-      const pageBounds = page.getBoundingClientRect()
-      const visibleCenterX = stage.scrollLeft + stage.clientWidth / 2
-      const visibleCenterY = stage.scrollTop + stage.clientHeight / 2
-      const pageLeft = pageBounds.left - stageBounds.left + stage.scrollLeft
-      const pageTop = pageBounds.top - stageBounds.top + stage.scrollTop
-      x = Math.min(0.9, Math.max(0, (visibleCenterX - pageLeft) / pageBounds.width - 0.05))
-      y = Math.min(0.9, Math.max(0, (visibleCenterY - pageTop) / pageBounds.height - 0.05))
+    if (!stage) {
+      setRenderError('Could not find the PDF page to place this sticker.')
+      return
     }
-    commitAnnotation(contentId, 'sticker', {
+    const stageBounds = stage.getBoundingClientRect()
+    const centerX = stageBounds.left + stage.clientLeft + stage.clientWidth / 2
+    const centerY = stageBounds.top + stage.clientTop + stage.clientHeight / 2
+    const page = Array.from(stage.querySelectorAll<HTMLElement>(
+      '.reader-page-item[data-reader-page-number]',
+    )).map((element) => {
+      const bounds = element.getBoundingClientRect()
+      return {
+        element,
+        bounds,
+        distance: Math.hypot(
+          bounds.left + bounds.width / 2 - centerX,
+          bounds.top + bounds.height / 2 - centerY,
+        ),
+      }
+    }).sort((left, right) => left.distance - right.distance)[0]
+    const pageNumber = Number(page?.element.dataset.readerPageNumber)
+    const targetContentId = page?.element.dataset.readerContentId
+    const pageBounds = page?.bounds
+    if (!page || !targetContentId || !Number.isInteger(pageNumber) || pageNumber < 1 || !pageBounds?.width || !pageBounds.height) {
+      setRenderError('Could not find the visible PDF page to place this sticker.')
+      return
+    }
+    const width = 0.1
+    const height = 0.1
+    const x = Math.min(
+      1 - width,
+      Math.max(0, (centerX - pageBounds.left) / pageBounds.width - width / 2),
+    )
+    const y = Math.min(
+      1 - height,
+      Math.max(0, (centerY - pageBounds.top) / pageBounds.height - height / 2),
+    )
+    setPageFromObservation(pageNumber)
+    commitAnnotation(targetContentId, 'sticker', {
       x,
       y,
-      width: 0.1,
-      height: 0.1,
+      width,
+      height,
+      rotation: 0,
       sticker: symbol,
     })
     setTool('hand')
@@ -2370,9 +2404,10 @@ export default function DocumentReader({
         <button
           className="reader-back-button"
           onClick={() => openPopover ? setOpenPopover(null) : onClose()}
-          title="Back to Library"
+          title="Back"
+          aria-label="Back"
         >
-          <ArrowLeft size={18} /><span>Library</span>
+          <span>Back</span><ArrowLeft size={18} />
         </button>
         <div className="reader-document-title">
           {renameMode ? (

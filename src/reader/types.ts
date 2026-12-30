@@ -29,6 +29,7 @@ export type AnnotationGeometry = {
   y?: number
   width?: number
   height?: number
+  rotation?: number
   rects?: Array<{ x: number; y: number; width: number; height: number }>
   color?: string
   thickness?: number

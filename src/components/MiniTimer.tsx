@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Clock3, Pause, Play, RotateCcw, Timer, TimerReset } from 'lucide-react'
 
 type TimerMode = 'timer' | 'stopwatch'
@@ -6,19 +6,24 @@ type Position = { left: number; top: number }
 
 const STORAGE_KEY = 'minepdf-mini-timer-position'
 
-function readPosition(): Position {
+function clampPosition(position: Position, readerOpen: boolean): Position {
+  const minTop = readerOpen ? 52 : 8
+  return {
+    left: Math.max(8, Math.min(window.innerWidth - 116, position.left)),
+    top: Math.max(minTop, Math.min(window.innerHeight - 42, position.top)),
+  }
+}
+
+function readPosition(readerOpen: boolean): Position {
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<Position> | null
     if (typeof stored?.left === 'number' && typeof stored?.top === 'number') {
-      return {
-        left: Math.max(8, Math.min(window.innerWidth - 180, stored.left)),
-        top: Math.max(8, Math.min(window.innerHeight - 44, stored.top)),
-      }
+      return clampPosition({ left: stored.left, top: stored.top }, readerOpen)
     }
   } catch {
     // Fall through to the default position.
   }
-  return { left: Math.max(8, window.innerWidth - 180), top: Math.max(8, window.innerHeight - 58) }
+  return clampPosition({ left: window.innerWidth - 116, top: window.innerHeight - 58 }, readerOpen)
 }
 
 function formatTime(milliseconds: number) {
@@ -28,8 +33,8 @@ function formatTime(milliseconds: number) {
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
-export default function MiniTimer() {
-  const [position, setPosition] = useState<Position>(readPosition)
+export default function MiniTimer({ readerOpen = false }: { readerOpen?: boolean }) {
+  const [position, setPosition] = useState<Position>(() => readPosition(readerOpen))
   const [expanded, setExpanded] = useState(false)
   const [mode, setMode] = useState<TimerMode>('timer')
   const [timerRemaining, setTimerRemaining] = useState(25 * 60 * 1000)
@@ -49,6 +54,19 @@ export default function MiniTimer() {
   useEffect(() => {
     positionRef.current = position
   }, [position])
+
+  useLayoutEffect(() => {
+    const clamp = () => {
+      setPosition((current) => {
+        const next = clampPosition(current, readerOpen)
+        positionRef.current = next
+        return next
+      })
+    }
+    clamp()
+    window.addEventListener('resize', clamp)
+    return () => window.removeEventListener('resize', clamp)
+  }, [readerOpen])
 
   useEffect(() => {
     if (!expanded) return
@@ -133,10 +151,10 @@ export default function MiniTimer() {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
     drag.moved = true
-    const nextPosition = {
-      left: Math.max(8, Math.min(window.innerWidth - 180, event.clientX - drag.offsetX)),
-      top: Math.max(8, Math.min(window.innerHeight - 44, event.clientY - drag.offsetY)),
-    }
+    const nextPosition = clampPosition({
+      left: event.clientX - drag.offsetX,
+      top: event.clientY - drag.offsetY,
+    }, readerOpen)
     positionRef.current = nextPosition
     setPosition(nextPosition)
   }

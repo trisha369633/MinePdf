@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X } from 'lucide-react'
+import { RotateCw, X } from 'lucide-react'
 import type { AnnotationKind } from '../storage'
 import type { AnnotationGeometry, ReaderAnnotation, ReaderPoint, ReaderTool, ToolSettings } from './types'
 
@@ -46,9 +46,14 @@ type TransformGesture = {
   pointerId: number
   annotation: ReaderAnnotation
   sourcePage: HTMLElement | null
-  mode: 'move' | 'resize'
+  mode: 'move' | 'resize' | 'rotate'
   handle: ResizeHandle | null
   aspectRatio: number
+  rotation: number
+  liveRotation: number
+  lastAngle: number
+  center: { x: number; y: number }
+  captureTarget: HTMLElement
   startClientX: number
   startClientY: number
   grabOffsetX: number
@@ -71,6 +76,7 @@ type TransformResult = {
   y: number
   width: number
   height: number
+  rotation: number
   targetContentId?: string
 }
 
@@ -396,7 +402,10 @@ export default function AnnotationLayer({
   const dragPreviewRef = useRef<HTMLElement>(null)
   const dragViewerRef = useRef<HTMLElement>(null)
   const selectedAnnotationRef = useRef<HTMLElement>(null)
+  const stickerSymbolRef = useRef<HTMLDivElement>(null)
   const transformMovedRef = useRef(false)
+  const transformPreviewFrameRef = useRef<number | null>(null)
+  const stickerPreviewRef = useRef<TransformResult | null>(null)
   const liveFrameRef = useRef<number | null>(null)
   const lassoGroupRef = useRef<HTMLDivElement>(null)
   const lassoDragFrameRef = useRef<number | null>(null)
@@ -460,6 +469,9 @@ export default function AnnotationLayer({
     }
     if (dragFrameRef.current !== null) {
       window.cancelAnimationFrame(dragFrameRef.current)
+    }
+    if (transformPreviewFrameRef.current !== null) {
+      window.cancelAnimationFrame(transformPreviewFrameRef.current)
     }
   }, [])
 
@@ -650,6 +662,12 @@ export default function AnnotationLayer({
     const itemBounds = selectedAnnotationRef.current?.getBoundingClientRect() ??
       event.currentTarget.getBoundingClientRect()
     const sourcePage = canvasRef.current?.closest<HTMLElement>('.reader-page-item') ?? null
+    const rotation = typeof annotation.payload.rotation === 'number' ? annotation.payload.rotation : 0
+    const center = {
+      x: itemBounds.left + itemBounds.width / 2,
+      y: itemBounds.top + itemBounds.height / 2,
+    }
+    const startAngle = Math.atan2(event.clientY - center.y, event.clientX - center.x) * (180 / Math.PI) + 90
     const aspectRatio = bounds?.width && bounds.height && height > 0
       ? Math.max(0.01, width * bounds.width / (height * bounds.height))
       : 1
@@ -660,6 +678,11 @@ export default function AnnotationLayer({
       mode,
       handle: mode === 'resize' ? handle ?? 'bottom-right' : null,
       aspectRatio,
+      rotation,
+      liveRotation: rotation,
+      lastAngle: startAngle,
+      center,
+      captureTarget: event.currentTarget,
       startClientX: event.clientX,
       startClientY: event.clientY,
       grabOffsetX: event.clientX - itemBounds.left,
@@ -686,7 +709,7 @@ export default function AnnotationLayer({
       width,
       height,
       annotationId: annotation.id,
-      ...(mode === 'move'
+      ...(mode === 'move' && annotation.kind !== 'sticker'
         ? {
             fixed: {
               left: itemBounds.left,
@@ -713,6 +736,25 @@ export default function AnnotationLayer({
         y: Math.max(0, Math.min(1 - current.height, current.y + deltaY)),
         width: current.width,
         height: current.height,
+        rotation: current.rotation,
+      }
+    }
+    if (current.mode === 'rotate') {
+      const angle = Math.atan2(
+        event.clientY - current.center.y,
+        event.clientX - current.center.x,
+      ) * (180 / Math.PI) + 90
+      let delta = angle - current.lastAngle
+      if (delta > 180) delta -= 360
+      else if (delta < -180) delta += 360
+      current.liveRotation = (current.liveRotation + delta + 360) % 360
+      current.lastAngle = angle
+      return {
+        x: current.x,
+        y: current.y,
+        width: current.width,
+        height: current.height,
+        rotation: current.liveRotation,
       }
     }
     const handle = current.handle ?? 'bottom-right'
@@ -735,13 +777,14 @@ export default function AnnotationLayer({
     const maxWidth = Math.min(
       (horizontalDirection < 0 ? anchorX : 1 - anchorX) * bounds.width,
       (verticalDirection < 0 ? anchorY : 1 - anchorY) * bounds.height * current.aspectRatio,
+      current.annotation.kind === 'sticker' ? 260 : Number.POSITIVE_INFINITY,
     )
     const minHeight = current.annotation.kind === 'sticker'
-      ? 26
+      ? 24
       : current.annotation.kind === 'sticky-note' ? 64 : 52
     const minWidth = Math.min(
       maxWidth,
-      Math.max(current.annotation.kind === 'sticker' ? 26 : 58, minHeight * current.aspectRatio),
+      Math.max(current.annotation.kind === 'sticker' ? 24 : 58, minHeight * current.aspectRatio),
     )
     const resizedWidth = Math.max(
       minWidth,
@@ -755,6 +798,7 @@ export default function AnnotationLayer({
       y: verticalDirection < 0 ? anchorY - height : anchorY,
       width,
       height,
+      rotation: current.rotation,
     }
   }
 
@@ -766,6 +810,33 @@ export default function AnnotationLayer({
       event.clientY - current.startClientY,
     ) >= 3) transformMovedRef.current = true
     if (current.mode === 'move') {
+      if (current.annotation.kind === 'sticker') {
+        event.preventDefault()
+        event.stopPropagation()
+        const bounds = canvasRef.current?.getBoundingClientRect()
+        if (!bounds?.width || !bounds.height) return
+        const next = {
+          x: Math.max(0, Math.min(1 - current.width, current.x + (event.clientX - current.startClientX) / bounds.width)),
+          y: Math.max(0, Math.min(1 - current.height, current.y + (event.clientY - current.startClientY) / bounds.height)),
+          width: current.width,
+          height: current.height,
+          rotation: current.rotation,
+        }
+        stickerPreviewRef.current = next
+        if (transformPreviewFrameRef.current === null) {
+          transformPreviewFrameRef.current = window.requestAnimationFrame(() => {
+            transformPreviewFrameRef.current = null
+            const preview = stickerPreviewRef.current
+            const item = selectedAnnotationRef.current
+            if (!preview || !item) return
+            item.style.left = `${preview.x * 100}%`
+            item.style.top = `${preview.y * 100}%`
+            item.style.transformOrigin = 'center'
+            item.style.transform = 'translate3d(0, 0, 0)'
+          })
+        }
+        return
+      }
       dragDeltaRef.current = {
         x: event.clientX - current.startClientX,
         y: event.clientY - current.startClientY,
@@ -786,7 +857,38 @@ export default function AnnotationLayer({
       return
     }
     const next = updateTransform(event)
-    if (next && current) setTransformPreview({ ...next, annotationId: current.annotation.id })
+    if (!next) return
+    if (current.annotation.kind === 'sticker') {
+      event.preventDefault()
+      event.stopPropagation()
+      stickerPreviewRef.current = next
+      if (transformPreviewFrameRef.current === null) {
+        transformPreviewFrameRef.current = window.requestAnimationFrame(() => {
+          transformPreviewFrameRef.current = null
+          const preview = stickerPreviewRef.current
+          const active = transformRef.current
+          const item = selectedAnnotationRef.current
+          if (!preview || !active || !item) return
+          const scale = preview.width / active.width
+          if (active.mode === 'rotate') {
+            const symbol = stickerSymbolRef.current
+            if (symbol) symbol.style.transform = `rotate(${preview.rotation}deg)`
+            return
+          }
+          const transformOrigin = active.handle === 'top-left'
+              ? '100% 100%'
+              : active.handle === 'top-right'
+                ? '0% 100%'
+                : active.handle === 'bottom-left'
+                  ? '100% 0%'
+                  : '0% 0%'
+          item.style.transformOrigin = transformOrigin
+          item.style.transform = `translate3d(0, 0, 0) scale3d(${scale}, ${scale}, 1)`
+        })
+      }
+      return
+    }
+    setTransformPreview({ ...next, annotationId: current.annotation.id })
   }
 
   const updateMoveResult = (event: React.PointerEvent<HTMLElement>, current: TransformGesture): TransformResult => {
@@ -794,31 +896,50 @@ export default function AnnotationLayer({
     const bounds = target?.bounds ?? current.sourcePage?.getBoundingClientRect()
     const targetContentId = target?.targetContentId ?? current.annotation.contentId
     if (!bounds?.width || !bounds.height) {
-      return { x: current.x, y: current.y, width: current.width, height: current.height, targetContentId }
+      return {
+        x: current.x,
+        y: current.y,
+        width: current.width,
+        height: current.height,
+        rotation: current.rotation,
+        targetContentId,
+      }
     }
 
-    const width = targetContentId === current.annotation.contentId
+    const width = targetContentId === current.annotation.contentId ||
+      current.annotation.kind === 'sticker'
       ? current.width
       : Math.min(1, current.startRect.width / bounds.width)
-    const height = targetContentId === current.annotation.contentId
+    const height = targetContentId === current.annotation.contentId ||
+      current.annotation.kind === 'sticker'
       ? current.height
       : Math.min(1, current.startRect.height / bounds.height)
-    const left = event.clientX - current.grabOffsetX
-    const top = event.clientY - current.grabOffsetY
+    const left = current.annotation.kind === 'sticker'
+      ? event.clientX - (current.startClientX - current.center.x) - width * bounds.width / 2
+      : event.clientX - current.grabOffsetX
+    const top = current.annotation.kind === 'sticker'
+      ? event.clientY - (current.startClientY - current.center.y) - height * bounds.height / 2
+      : event.clientY - current.grabOffsetY
     return {
       x: Math.min(1 - width, Math.max(0, (left - bounds.left) / bounds.width)),
       y: Math.min(1 - height, Math.max(0, (top - bounds.top) / bounds.height)),
       width,
       height,
+      rotation: current.rotation,
       targetContentId,
     }
   }
 
   const finishTransform = (event: React.PointerEvent<HTMLElement>) => {
-    const captureTarget = event.currentTarget
+    let captureTarget: HTMLElement | null = null
     try {
       const current = transformRef.current
       if (!current || current.pointerId !== event.pointerId) return
+      captureTarget = current.captureTarget
+      if (current.annotation.kind === 'sticker' && current.mode !== 'move') {
+        event.preventDefault()
+        event.stopPropagation()
+      }
       const wasMoved = transformMovedRef.current
       const next: TransformResult | null = event.type === 'pointercancel'
         ? null
@@ -836,6 +957,24 @@ export default function AnnotationLayer({
         dragPreviewRef.current.style.touchAction = ''
       }
       dragPreviewRef.current = null
+      if (transformPreviewFrameRef.current !== null) {
+        window.cancelAnimationFrame(transformPreviewFrameRef.current)
+        transformPreviewFrameRef.current = null
+      }
+      stickerPreviewRef.current = null
+      if (current.annotation.kind === 'sticker') {
+        const sticker = selectedAnnotationRef.current
+        const symbol = stickerSymbolRef.current
+        const final = next ?? current
+        if (sticker) {
+          sticker.style.left = `${final.x * 100}%`
+          sticker.style.top = `${final.y * 100}%`
+          sticker.style.transformOrigin = 'center'
+          sticker.style.transform = ''
+          sticker.style.willChange = ''
+        }
+        if (symbol) symbol.style.transform = `rotate(${final.rotation}deg)`
+      }
       if (wasMoved) {
         window.setTimeout(() => {
           transformMovedRef.current = false
@@ -845,23 +984,44 @@ export default function AnnotationLayer({
       setTransformPreview(null)
       if (!next) return
       const targetContentId = next.targetContentId ?? current.annotation.contentId
-      if (current.mode === 'move' && !wasMoved && targetContentId === current.annotation.contentId) return
+      if (current.mode === 'move' && !wasMoved && targetContentId === current.annotation.contentId) {
+        if (current.annotation.kind === 'sticker' && selectedAnnotationRef.current) {
+          selectedAnnotationRef.current.style.left = `${current.x * 100}%`
+          selectedAnnotationRef.current.style.top = `${current.y * 100}%`
+        }
+        return
+      }
       if (
         Math.abs(next.x - current.x) < 0.0001 &&
         Math.abs(next.y - current.y) < 0.0001 &&
         Math.abs(next.width - current.width) < 0.0001 &&
         Math.abs(next.height - current.height) < 0.0001 &&
+        Math.abs(next.rotation - current.rotation) < 0.0001 &&
         targetContentId === current.annotation.contentId
-      ) return
+      ) {
+        if (current.annotation.kind === 'sticker' && selectedAnnotationRef.current) {
+          selectedAnnotationRef.current.style.left = `${current.x * 100}%`
+          selectedAnnotationRef.current.style.top = `${current.y * 100}%`
+        }
+        return
+      }
       if (targetContentId !== current.annotation.contentId) clearSelection()
+      const payload = {
+        ...current.annotation.payload,
+        x: next.x,
+        y: next.y,
+        width: next.width,
+        height: next.height,
+        ...(current.annotation.kind === 'sticker' ? { rotation: next.rotation } : {}),
+      }
       onCommit(
         current.annotation.kind,
-        { ...current.annotation.payload, x: next.x, y: next.y, width: next.width, height: next.height },
+        payload,
         current.annotation,
         targetContentId,
       )
     } finally {
-      if (captureTarget.hasPointerCapture(event.pointerId)) {
+      if (captureTarget?.hasPointerCapture(event.pointerId)) {
         captureTarget.releasePointerCapture(event.pointerId)
       }
       setViewerDragState(false)
@@ -1174,6 +1334,7 @@ export default function AnnotationLayer({
                 backgroundColor: annotation.kind === 'sticker' ? 'transparent' : backgroundColor,
                 pointerEvents: tool === 'hand' ? 'auto' : 'none',
                 touchAction: isSelected && tool === 'hand' ? 'none' : 'auto',
+                transformOrigin: 'center',
                 visibility: isFixedDrag ? 'hidden' : undefined,
               }}
               onClick={(event) => {
@@ -1216,7 +1377,7 @@ export default function AnnotationLayer({
               )}
               {isSelected && (
                 <button
-                  className="reader-note-delete"
+                  className={`reader-note-delete${annotation.kind === 'sticker' ? ' reader-sticker-delete' : ''}`}
                   type="button"
                   aria-label={annotation.kind === 'sticker' ? 'Delete sticker' : 'Delete note'}
                   onPointerDown={(event) => event.stopPropagation()}
@@ -1229,15 +1390,27 @@ export default function AnnotationLayer({
                   <X size={12} />
                 </button>
               )}
+              {isSelected && annotation.kind === 'sticker' && (
+                <button
+                  className="reader-sticker-rotate"
+                  type="button"
+                  aria-label="Rotate sticker"
+                  onPointerDown={(event) => startTransform(event, annotation, 'rotate')}
+                >
+                  <RotateCw size={12} aria-hidden="true" />
+                </button>
+              )}
               {annotation.kind === 'sticker' ? (
                 <div
+                  ref={isSelected ? stickerSymbolRef : undefined}
                   className="reader-sticker-symbol"
                   aria-label={`Sticker ${symbol}`}
                   style={{
-                    fontSize: `${Math.max(20, Math.min(
+                    fontSize: `${Math.max(1, Math.min(
                       canvasSize.width * transform.width,
                       canvasSize.height * transform.height,
                     ) * 0.68)}px`,
+                    transform: `rotate(${typeof annotation.payload.rotation === 'number' ? annotation.payload.rotation : 0}deg)`,
                   }}
                 >
                   {symbol}
@@ -1262,7 +1435,9 @@ export default function AnnotationLayer({
                   <span>{annotation.payload.text || ''}</span>
                 </button>
               )}
-              {isSelected && (['top-left', 'top-right', 'bottom-left', 'bottom-right'] as ResizeHandle[]).map((handle) => (
+              {isSelected && (annotation.kind === 'sticker'
+                ? ['bottom-right'] as ResizeHandle[]
+                : ['top-left', 'top-right', 'bottom-left', 'bottom-right'] as ResizeHandle[]).map((handle) => (
                 <button
                   className={`reader-note-resize ${handle}`}
                   key={handle}
