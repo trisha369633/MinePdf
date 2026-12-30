@@ -833,11 +833,15 @@ export default function DocumentReader({
   const imageUrlRef = useRef('')
   const pointerMapRef = useRef(new Map<number, { x: number; y: number }>())
   const pinchRef = useRef<{
-    distance: number
-    midpoint: { x: number; y: number }
-    origin: { x: number; y: number }
+    initialDistance: number
+    initialMidpoint: { x: number; y: number }
+    lastMidpoint: { x: number; y: number }
+    mode: 'pending' | 'pan' | 'pinch'
     anchorOrigin: { x: number; y: number }
     anchorPage: HTMLElement
+    wrapperBounds: DOMRect
+    wrapperWidth: number
+    viewportWidth: number
     zoom: number
     liveZoom: number
     wrapper: HTMLElement
@@ -1267,6 +1271,11 @@ export default function DocumentReader({
       left: { x: number; y: number },
       right: { x: number; y: number },
     ) => ({ x: (left.x + right.x) / 2, y: (left.y + right.y) / 2 })
+    const clampPanX = (panX: number, scaledWidth: number, viewportWidth: number) => {
+      if (scaledWidth <= viewportWidth) return 0
+      const maxPan = (scaledWidth - viewportWidth) / 2
+      return Math.max(-maxPan, Math.min(maxPan, panX))
+    }
     let pinchFrame = 0
     let activePinchWrapper: HTMLElement | null = null
     const updatePinchTransform = () => {
@@ -1274,15 +1283,40 @@ export default function DocumentReader({
       if (!pinch || pointers.size < 2) return
       const [left, right] = Array.from(pointers.values())
       const midpoint = midpointBetween(left, right)
-      pinch.liveZoom = Math.min(
-        4,
-        Math.max(0.4, pinch.zoom * distanceBetween(left, right) / Math.max(1, pinch.distance)),
+      const distance = distanceBetween(left, right)
+      const distanceDelta = Math.abs(distance - pinch.initialDistance)
+      const midMove = Math.hypot(
+        midpoint.x - pinch.initialMidpoint.x,
+        midpoint.y - pinch.initialMidpoint.y,
       )
+      if (pinch.mode === 'pending') {
+        if (distanceDelta >= 18) {
+          pinch.mode = 'pinch'
+        } else if (midMove > 2) {
+          pinch.mode = 'pan'
+        } else {
+          return
+        }
+      }
+      if (pinch.mode === 'pan') {
+        const deltaX = midpoint.x - pinch.lastMidpoint.x
+        const deltaY = midpoint.y - pinch.lastMidpoint.y
+        stage.scrollLeft -= deltaX
+        stage.scrollTop -= deltaY
+        pinch.lastMidpoint = midpoint
+        return
+      }
+      pinch.liveZoom = Math.min(4, Math.max(0.4, pinch.zoom * distance / Math.max(1, pinch.initialDistance)))
       const scale = pinch.liveZoom / pinch.zoom
-      const deltaX = midpoint.x - pinch.midpoint.x
-      const deltaY = midpoint.y - pinch.midpoint.y
-      pinch.wrapper.style.transform =
-        `translate3d(${deltaX}px, ${deltaY}px, 0) scale(${scale})`
+      const centerX = pinch.wrapperBounds.left + pinch.wrapperWidth / 2
+      const panX = clampPanX(
+        midpoint.x - centerX - (pinch.initialMidpoint.x - centerX) * scale,
+        pinch.wrapperWidth * scale,
+        pinch.viewportWidth,
+      )
+      const panY = midpoint.y - pinch.wrapperBounds.top -
+        (pinch.initialMidpoint.y - pinch.wrapperBounds.top) * scale
+      pinch.wrapper.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${scale})`
     }
     const onPointerDown = (event: PointerEvent) => {
       if (event.pointerType !== 'touch') return
@@ -1314,21 +1348,25 @@ export default function DocumentReader({
         if (!anchorPage) return
         const anchorBounds = anchorPage.getBoundingClientRect()
         pinchRef.current = {
-          distance: distanceBetween(left, right),
-          midpoint,
-          origin: { x: midpoint.x - bounds.left, y: midpoint.y - bounds.top },
+          initialDistance: distanceBetween(left, right),
+          initialMidpoint: midpoint,
+          lastMidpoint: midpoint,
+          mode: 'pending',
           anchorOrigin: {
             x: midpoint.x - anchorBounds.left,
             y: midpoint.y - anchorBounds.top,
           },
           anchorPage,
+          wrapperBounds: bounds,
+          wrapperWidth: wrapper.offsetWidth,
+          viewportWidth: stage.clientWidth,
           zoom: zoomRef.current,
           liveZoom: zoomRef.current,
           wrapper,
         }
         activePinchWrapper = wrapper
         wrapper.style.willChange = 'transform'
-        wrapper.style.transformOrigin = `${midpoint.x - bounds.left}px ${midpoint.y - bounds.top}px`
+        wrapper.style.transformOrigin = '50% 0px'
       }
     }
     const onPointerMove = (event: PointerEvent) => {
@@ -1358,22 +1396,34 @@ export default function DocumentReader({
       }
       pointers.delete(event.pointerId)
       if (pointers.size < 2 && pinch) {
-        const targetZoom = pinch.liveZoom
-        window.requestAnimationFrame(() => {
-          updateZoom(targetZoom)
+        if (pinch.mode === 'pinch') {
+          const targetZoom = pinch.liveZoom
+          window.requestAnimationFrame(() => {
+            updateZoom(targetZoom)
+            window.requestAnimationFrame(() => {
+              pinch.wrapper.style.removeProperty('transform')
+              pinch.wrapper.style.removeProperty('will-change')
+              pinch.wrapper.style.removeProperty('transform-origin')
+              window.requestAnimationFrame(() => {
+                const bounds = pinch.anchorPage.getBoundingClientRect()
+                const anchor = finalMidpoint ?? pinch.initialMidpoint
+                const factor = targetZoom / pinch.zoom
+                const anchorLeft = bounds.left + pinch.anchorOrigin.x * factor
+                const anchorTop = bounds.top + pinch.anchorOrigin.y * factor
+                if (pinch.wrapperWidth * factor <= pinch.viewportWidth) {
+                  stage.scrollLeft = 0
+                } else {
+                  stage.scrollLeft += anchorLeft - anchor.x
+                }
+                stage.scrollTop += anchorTop - anchor.y
+              })
+            })
+          })
+        } else {
           pinch.wrapper.style.removeProperty('transform')
           pinch.wrapper.style.removeProperty('will-change')
           pinch.wrapper.style.removeProperty('transform-origin')
-          window.requestAnimationFrame(() => {
-            const bounds = pinch.anchorPage.getBoundingClientRect()
-            const anchor = finalMidpoint ?? pinch.midpoint
-            const factor = targetZoom / pinch.zoom
-            const anchorLeft = bounds.left + pinch.anchorOrigin.x * factor
-            const anchorTop = bounds.top + pinch.anchorOrigin.y * factor
-            stage.scrollLeft += anchorLeft - anchor.x
-            stage.scrollTop += anchorTop - anchor.y
-          })
-        })
+        }
         activePinchWrapper = null
         pinchRef.current = null
       }
