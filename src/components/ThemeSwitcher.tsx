@@ -1,9 +1,18 @@
-import { Cat, Check, Mountain, Moon, Sun } from 'lucide-react'
+import { BookOpen, Calculator, Cat, Check, Cloud, Mountain, Moon, Sparkles, Sun } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useState } from 'react'
 import { useClickOutside } from '../hooks/useClickOutside'
 
-export type Theme = 'sky' | 'dark' | 'study' | 'green' | 'tom'
+export type Theme =
+  | 'sky'
+  | 'dark'
+  | 'study'
+  | 'green'
+  | 'tom'
+  | 'rainy-window'
+  | 'midnight-sakura'
+  | 'engineering-grid'
+  | 'autumn-library'
 
 const themeLabels: Record<Theme, string> = {
   sky: 'Sky',
@@ -11,6 +20,10 @@ const themeLabels: Record<Theme, string> = {
   study: 'Study Warm',
   green: 'Green Hills',
   tom: 'Tom & Jerry',
+  'rainy-window': 'Rainy Window',
+  'midnight-sakura': 'Midnight Sakura',
+  'engineering-grid': 'Engineering Grid',
+  'autumn-library': 'Autumn Library',
 }
 
 const themeIcons: Record<Theme, LucideIcon> = {
@@ -19,7 +32,23 @@ const themeIcons: Record<Theme, LucideIcon> = {
   study: Sun,
   green: Mountain,
   tom: Cat,
+  'rainy-window': Cloud,
+  'midnight-sakura': Sparkles,
+  'engineering-grid': Calculator,
+  'autumn-library': BookOpen,
 }
+
+const themeOptions: Theme[] = [
+  'sky',
+  'dark',
+  'study',
+  'green',
+  'tom',
+  'rainy-window',
+  'midnight-sakura',
+  'engineering-grid',
+  'autumn-library',
+]
 
 type ThemeSwitcherProps = {
   menuId: string
@@ -56,7 +85,7 @@ export function ThemeSwitcher({
       </button>
       {isOpen && (
         <div className="header-popover theme-popover" role="menu" aria-label="Choose theme">
-          {(['sky', 'dark', 'study', 'green', 'tom'] as Theme[]).map((option) => {
+          {themeOptions.map((option) => {
             const OptionIcon = themeIcons[option]
             return (
             <button

@@ -1,21 +1,27 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive,
+  Atom,
   Bell,
   BookOpen,
+  Calculator,
   Check,
   CheckSquare,
   ChevronDown,
   Cloud,
+  Cpu,
   Download,
   FileText,
+  FlaskConical,
   Folder,
   FolderPlus,
+  Globe,
   Home,
   Image as ImageIcon,
-  MoreHorizontal,
+  Microscope,
   Mountain,
   NotebookPen,
+  PenTool,
   Presentation,
   Plus,
   Pencil,
@@ -71,6 +77,7 @@ type DialogState =
   | { type: 'rename-document'; document: DocumentRecord }
   | { type: 'delete-folder'; folder: FolderItem }
   | { type: 'delete-document'; document: DocumentRecord }
+  | { type: 'delete-note'; note: StudyNote }
   | null
 type UploadProgress = { current: number; total: number; filename: string }
 type DeferredInstallPrompt = Event & {
@@ -113,7 +120,27 @@ const uploadFormats: Record<string, { mimeType: string; fileType: DocumentKind }
 const genericMimeTypes = new Set(['application/octet-stream'])
 const zipMimeTypes = new Set(['application/zip', 'application/x-zip-compressed'])
 
-const folderEmojis = ['📁', '📚', '🧪', '🔬', '🧮', '🌱', '✨', '📝']
+const folderIconOptions: { value: string; label: string; Icon: LucideIcon; colorClass: string }[] = [
+  { value: 'icon:folder', label: 'Folder', Icon: Folder, colorClass: 'folder-icon-color-folder' },
+  { value: 'icon:book-open', label: 'Book', Icon: BookOpen, colorClass: 'folder-icon-color-book' },
+  { value: 'icon:flask-conical', label: 'Flask', Icon: FlaskConical, colorClass: 'folder-icon-color-flask' },
+  { value: 'icon:microscope', label: 'Microscope', Icon: Microscope, colorClass: 'folder-icon-color-microscope' },
+  { value: 'icon:calculator', label: 'Calculator', Icon: Calculator, colorClass: 'folder-icon-color-calculator' },
+  { value: 'icon:cpu', label: 'Computer', Icon: Cpu, colorClass: 'folder-icon-color-cpu' },
+  { value: 'icon:atom', label: 'Atom', Icon: Atom, colorClass: 'folder-icon-color-atom' },
+  { value: 'icon:globe', label: 'Globe', Icon: Globe, colorClass: 'folder-icon-color-globe' },
+  { value: 'icon:pen-tool', label: 'Pen', Icon: PenTool, colorClass: 'folder-icon-color-pen' },
+  { value: 'icon:sparkles', label: 'Sparkles', Icon: Sparkles, colorClass: 'folder-icon-color-sparkles' },
+]
+
+function FolderGlyph({ value, size }: { value: string; size: number }) {
+  const option = folderIconOptions.find((item) => item.value === value)
+  return option ? <option.Icon className={option.colorClass} size={size} aria-hidden="true" /> : value
+}
+
+function getFolderIconColorClass(value: string) {
+  return folderIconOptions.find((option) => option.value === value)?.colorClass ?? ''
+}
 
 const navigation: NavigationItem[] = [
   { id: 'home', label: 'Home', icon: Home },
@@ -129,6 +156,10 @@ const themeLabels: Record<Theme, string> = {
   study: 'Study Warm',
   green: 'Green Hills',
   tom: 'Tom & Jerry',
+  'rainy-window': 'Rainy Window',
+  'midnight-sakura': 'Midnight Sakura',
+  'engineering-grid': 'Engineering Grid',
+  'autumn-library': 'Autumn Library',
 }
 
 function readStored<T>(key: string, fallback: T): T {
@@ -144,12 +175,21 @@ function readStored<T>(key: string, fallback: T): T {
 function readTheme(): Theme {
   try {
     const stored = localStorage.getItem('minepdf-theme')
-    if (stored === 'dark' || stored === 'study' || stored === 'sky' || stored === 'green' || stored === 'tom') return stored
+    const themes: Theme[] = [
+      'dark',
+      'study',
+      'sky',
+      'green',
+      'tom',
+      'rainy-window',
+      'midnight-sakura',
+      'engineering-grid',
+      'autumn-library',
+    ]
+    if (themes.includes(stored as Theme)) return stored as Theme
     if (stored === null) return 'sky'
     const parsed: unknown = JSON.parse(stored)
-    return parsed === 'dark' || parsed === 'study' || parsed === 'sky' || parsed === 'green' || parsed === 'tom'
-      ? parsed
-      : 'sky'
+    return typeof parsed === 'string' && themes.includes(parsed as Theme) ? parsed as Theme : 'sky'
   } catch (error) {
     console.error('Could not read the selected theme.', error)
     return 'sky'
@@ -240,7 +280,10 @@ function AppContent() {
   const [popover, setPopover] = useState<'search' | 'notifications' | 'install' | null>(null)
   const [dialog, setDialog] = useState<DialogState>(null)
   const [folderDraft, setFolderDraft] = useState('')
-  const [folderEmoji, setFolderEmoji] = useState(folderEmojis[0])
+  const [folderEmoji, setFolderEmoji] = useState(folderIconOptions[0].value)
+  const [customFolderEmojiDraft, setCustomFolderEmojiDraft] = useState('')
+  const [customFolderEmojiOpen, setCustomFolderEmojiOpen] = useState(false)
+  const isCustomFolderEmoji = !folderIconOptions.some((option) => option.value === folderEmoji)
   const [noteDraft, setNoteDraft] = useState<StudyNote | null>(null)
   const [noteTitle, setNoteTitle] = useState('')
   const [noteContent, setNoteContent] = useState('')
@@ -508,7 +551,11 @@ function AppContent() {
 
   const openFolderDialog = (folder?: FolderItem) => {
     setFolderDraft(folder?.name ?? '')
-    setFolderEmoji(folder?.emoji ?? folderEmojis[0])
+    const emoji = folder?.emoji ?? folderIconOptions[0].value
+    const isCustomEmoji = !folderIconOptions.some((option) => option.value === emoji)
+    setFolderEmoji(emoji)
+    setCustomFolderEmojiDraft(isCustomEmoji ? emoji : '')
+    setCustomFolderEmojiOpen(false)
     setDialog({ type: 'folder', folder })
   }
 
@@ -561,6 +608,12 @@ function AppContent() {
     setNoteDraft(null)
     setNoteTitle('')
     setNoteContent('')
+  }
+
+  const confirmNoteDelete = (note: StudyNote) => {
+    setNotes((current) => current.filter((item) => item.id !== note.id))
+    setDialog(null)
+    showToast('Note deleted.')
   }
 
   const openNote = (note?: StudyNote) => {
@@ -801,7 +854,6 @@ function AppContent() {
           <img className="splash-logo" src="/images/logo.png" alt="" aria-hidden="true" />
           <h1>MinePdf</h1>
         </div>
-        <p className="splash-credit">Made by Trisha Mondal</p>
       </div>
     )
   }
@@ -1004,6 +1056,7 @@ function AppContent() {
                   ),
                 )
               }
+              onDelete={(note) => setDialog({ type: 'delete-note', note })}
             />
           )}
           {page === 'appearance' && (
@@ -1074,15 +1127,19 @@ function AppContent() {
             aria-labelledby="dialog-title"
             onMouseDown={(event) => event.stopPropagation()}
           >
-            <div className="dialog-heading">
+            <div className={`dialog-heading${dialog.type === 'folder' ? ' dialog-heading-folder' : ''}`}>
               <div>
-                <span className="eyebrow">
-                  {dialog.type === 'folder' || dialog.type === 'delete-folder'
-                    ? 'ORGANIZE YOUR LIBRARY'
-                    : dialog.type === 'note'
+                {dialog.type !== 'folder' && (
+                  <span className="eyebrow">
+                    {dialog.type === 'delete-folder'
+                      ? 'ORGANIZE YOUR LIBRARY'
+                      : dialog.type === 'note'
                       ? 'KEEP A THOUGHT'
-                      : 'MANAGE YOUR FILE'}
-                </span>
+                      : dialog.type === 'delete-note'
+                        ? 'PERMANENT ACTION'
+                        : 'MANAGE YOUR FILE'}
+                  </span>
+                )}
                 <h2 id="dialog-title">
                   {dialog.type === 'folder'
                     ? dialog.folder ? 'Rename folder' : 'Create a folder'
@@ -1092,7 +1149,9 @@ function AppContent() {
                         ? 'Rename file'
                         : dialog.type === 'delete-folder'
                           ? 'Delete folder?'
-                          : 'Delete file?'}
+                            : dialog.type === 'delete-document'
+                              ? 'Delete file?'
+                              : 'Delete note?'}
                 </h2>
               </div>
               <button className="icon-button" aria-label="Close dialog" onClick={() => setDialog(null)}>
@@ -1112,20 +1171,75 @@ function AppContent() {
                   maxLength={50}
                   required
                 />
-                <span className="form-label">Choose an icon</span>
+                <span className="folder-icon-label">Choose an icon</span>
                 <div className="folder-emoji-picker" role="group" aria-label="Choose a folder icon">
-                  {folderEmojis.map((emoji) => (
+                  {folderIconOptions.map(({ value, label, Icon, colorClass }) => (
                     <button
                       type="button"
-                      key={emoji}
-                      className={folderEmoji === emoji ? 'selected' : ''}
-                      aria-label={`Use ${emoji} folder icon`}
-                      aria-pressed={folderEmoji === emoji}
-                      onClick={() => setFolderEmoji(emoji)}
+                      key={value}
+                      className={`folder-icon-option ${colorClass}${folderEmoji === value ? ' selected' : ''}`}
+                      aria-label={`Use ${label} folder icon`}
+                      aria-pressed={folderEmoji === value}
+                      onClick={() => {
+                        setFolderEmoji(value)
+                        setCustomFolderEmojiDraft('')
+                        setCustomFolderEmojiOpen(false)
+                      }}
                     >
-                      {emoji}
+                      <Icon className={colorClass} size={21} strokeWidth={1.8} aria-hidden="true" />
+                      {folderEmoji === value && (
+                        <span className="folder-icon-check" aria-hidden="true">
+                          <Check size={10} strokeWidth={3} />
+                        </span>
+                      )}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className={`folder-icon-option folder-custom-icon${isCustomFolderEmoji ? ' selected' : ''}`}
+                    aria-label={isCustomFolderEmoji ? `Use custom emoji ${folderEmoji}` : 'Add a custom folder emoji'}
+                    aria-pressed={isCustomFolderEmoji}
+                    aria-expanded={customFolderEmojiOpen}
+                    onClick={() => setCustomFolderEmojiOpen((open) => !open)}
+                  >
+                    {isCustomFolderEmoji ? (
+                      <>
+                        <span className="folder-custom-emoji-preview">{folderEmoji}</span>
+                        <span className="folder-icon-check" aria-hidden="true">
+                          <Check size={10} strokeWidth={3} />
+                        </span>
+                      </>
+                    ) : (
+                      <Plus size={20} aria-hidden="true" />
+                    )}
+                  </button>
+                  {customFolderEmojiOpen && (
+                    <div className="folder-custom-emoji-popover">
+                      <label htmlFor="folder-custom-emoji">Type or paste an emoji</label>
+                      <div className="folder-custom-emoji-control">
+                        <input
+                          autoFocus
+                          id="folder-custom-emoji"
+                          aria-label="Custom folder emoji"
+                          value={customFolderEmojiDraft}
+                          onChange={(event) => {
+                            const value = event.target.value.trim()
+                            setCustomFolderEmojiDraft(event.target.value)
+                            setFolderEmoji(value || folderIconOptions[0].value)
+                          }}
+                          placeholder="e.g. ⚡"
+                          maxLength={16}
+                        />
+                        <button
+                          type="button"
+                          className="secondary-button"
+                          onClick={() => setCustomFolderEmojiOpen(false)}
+                        >
+                          Done
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
                 <button className="primary-button" type="submit">
                   <FolderPlus size={17} /> {dialog.folder ? 'Save changes' : 'Create folder'}
@@ -1208,6 +1322,20 @@ function AppContent() {
                 </div>
               </div>
             )}
+
+            {dialog.type === 'delete-note' && (
+              <div className="confirmation-content">
+                <p>
+                  Permanently delete <strong>{dialog.note.title}</strong>? This cannot be undone.
+                </p>
+                <div className="confirmation-actions">
+                  <button className="secondary-button" onClick={() => setDialog(null)}>Cancel</button>
+                  <button className="danger-button" onClick={() => confirmNoteDelete(dialog.note)}>
+                    <Trash2 size={16} /> Delete note
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
         </div>
       )}
@@ -1255,7 +1383,8 @@ function DocumentRow({
   onDelete,
   onMove,
   compact = false,
-}: DocumentActionsProps & { compact?: boolean }) {
+  folderCard = false,
+}: DocumentActionsProps & { compact?: boolean; folderCard?: boolean }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const menuAnchorRef = useClickOutside<HTMLDivElement>(
     `document-menu-${document.id}`,
@@ -1273,7 +1402,10 @@ function DocumentRow({
     <div className="document-menu-anchor" ref={menuAnchorRef}>
       <button
         className="icon-button small-icon-button"
-        onClick={() => setMenuOpen(!menuOpen)}
+        onClick={(event) => {
+          event.stopPropagation()
+          setMenuOpen(!menuOpen)
+        }}
         aria-label={`More actions for ${document.displayName}`}
         aria-expanded={menuOpen}
       >
@@ -1311,6 +1443,44 @@ function DocumentRow({
     </div>
   )
 
+  if (folderCard) {
+    return (
+      <article className={`folder-file-card${menuOpen ? ' menu-open' : ''}`}>
+        <button
+          className="folder-file-open"
+          onClick={() => onOpen(document)}
+          aria-label={`Open ${document.displayName}`}
+          title={document.displayName}
+        >
+          <span className="document-type-icon folder-file-type-icon">
+            <Icon size={20} aria-hidden="true" />
+            <small>{document.extension.slice(1).toUpperCase()}</small>
+          </span>
+          <span className="document-info folder-file-info">
+            <strong title={document.displayName}>{document.displayName}</strong>
+            <span className="folder-file-meta">
+              {formatBytes(document.size)} <i /> {formatUploadDate(document.uploadedAt)}
+            </span>
+          </span>
+        </button>
+        <div className="folder-file-actions">
+          <button
+            className="icon-button small-icon-button"
+            onClick={(event) => {
+              event.stopPropagation()
+              onDownload(document)
+            }}
+            aria-label={`Export ${document.displayName}`}
+            title="Export file"
+          >
+            <Download size={16} aria-hidden="true" />
+          </button>
+          {actionMenu}
+        </div>
+      </article>
+    )
+  }
+
   if (compact) {
     return (
       <article className={`home-folder-card home-file-card${menuOpen ? ' menu-open' : ''}`}>
@@ -1344,7 +1514,10 @@ function DocumentRow({
           </span>
           <button
             className="icon-button small-icon-button home-file-download"
-            onClick={() => onDownload(document)}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDownload(document)
+            }}
             aria-label={`Export ${document.displayName}`}
             title="Export file"
           >
@@ -1379,7 +1552,10 @@ function DocumentRow({
       <div className="document-row-actions">
         <button
           className="icon-button small-icon-button"
-          onClick={() => onDownload(document)}
+          onClick={(event) => {
+            event.stopPropagation()
+            onDownload(document)
+          }}
           aria-label={`Export ${document.displayName}`}
           title="Export file"
         >
@@ -1575,7 +1751,9 @@ function HomePage({
               return (
                 <article className={`home-folder-card${openFolderMenu === folder.id ? ' menu-open' : ''}`} key={folder.id}>
                   <div className="home-folder-card-top">
-                    <span className="home-folder-emoji" aria-hidden="true">{folder.emoji}</span>
+                    <span className={`home-folder-emoji ${getFolderIconColorClass(folder.emoji)}`} aria-hidden="true">
+                      <FolderGlyph value={folder.emoji} size={20} />
+                    </span>
                     <div className="folder-menu-anchor" data-folder-menu-owner={folder.id}>
                       <button
                         className="icon-button small-icon-button home-folder-menu-trigger"
@@ -1685,7 +1863,6 @@ function StudyHub({
     <aside className="study-hub" aria-label="Study Hub">
       <div className="study-hub-heading">
         <span className="eyebrow">YOUR DAILY FOCUS</span>
-        <h2>Study Hub</h2>
       </div>
 
       <section className="hub-section">
@@ -1815,8 +1992,8 @@ function FoldersPage({
   onMoveDocument: (document: DocumentRecord, folderId: string | null) => void
 }) {
   const [openFolderMenu, setOpenFolderMenu] = useState<string | null>(null)
-  const [folderDetailMenuOpen, setFolderDetailMenuOpen] = useState(false)
-  const folderPopoverOpen = openFolderMenu !== null || folderDetailMenuOpen
+  const [folderHeaderMenuOpen, setFolderHeaderMenuOpen] = useState(false)
+  const folderPopoverOpen = openFolderMenu !== null || folderHeaderMenuOpen
   useEffect(() => {
     const routeState = window.history.state as { folderMenu?: boolean } | null
     if (folderPopoverOpen) {
@@ -1836,7 +2013,7 @@ function FoldersPage({
   useEffect(() => {
     const handlePopState = () => {
       setOpenFolderMenu(null)
-      setFolderDetailMenuOpen(false)
+      setFolderHeaderMenuOpen(false)
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
@@ -1848,16 +2025,16 @@ function FoldersPage({
     (target) => target instanceof Element
       && target.closest<HTMLElement>('[data-folder-menu-owner]')?.dataset.folderMenuOwner === openFolderMenu,
   )
-  const folderDetailMenuRef = useClickOutside<HTMLDivElement>(
-    'folder-detail-menu',
-    folderDetailMenuOpen,
-    () => setFolderDetailMenuOpen(false),
+  const folderHeaderMenuRef = useClickOutside<HTMLDivElement>(
+    'folder-header-menu',
+    folderHeaderMenuOpen,
+    () => setFolderHeaderMenuOpen(false),
   )
   const selectedFolder = folders.find((folder) => folder.id === activeFolderId)
   const folderDocuments = documents.filter((document) => document.folderId === activeFolderId)
   const unfiledDocuments = documents.filter((document) => document.folderId === null)
 
-  const renderDocuments = (items: DocumentRecord[], className = 'pdf-list') => (
+  const renderDocuments = (items: DocumentRecord[], className = 'pdf-list', folderCards = false) => (
     <div className={className}>
       {items.map((document) => (
         <DocumentRow
@@ -1870,20 +2047,54 @@ function FoldersPage({
           onRename={onRenameDocument}
           onDelete={onDeleteDocument}
           onMove={onMoveDocument}
+          folderCard={folderCards}
         />
       ))}
     </div>
   )
 
   return (
-    <div className="content-page">
+    <div className={`content-page folder-view-page${selectedFolder ? '' : ' folder-index-page'}`}>
       <PageHeading
-        eyebrow="A PLACE FOR EVERY SUBJECT"
-        title={selectedFolder?.name ?? 'My Folders'}
-        description={selectedFolder ? 'Everything saved in this folder.' : 'Organize your study materials by subject.'}
+        title={selectedFolder ? `${selectedFolder.name} Folder` : 'My Folders'}
+        titlePrefix={selectedFolder ? (
+          <span className={`folder-heading-glyph ${getFolderIconColorClass(selectedFolder.emoji)}`} aria-hidden="true">
+            <FolderGlyph value={selectedFolder.emoji} size={20} />
+          </span>
+        ) : undefined}
+        titleAdornment={selectedFolder ? (
+          <div className="folder-heading-menu-anchor" ref={folderHeaderMenuRef}>
+            <button
+              className="icon-button folder-heading-menu-trigger"
+              onClick={() => setFolderHeaderMenuOpen((open) => !open)}
+              aria-label={`Folder options for ${selectedFolder.name}`}
+              aria-expanded={folderHeaderMenuOpen}
+              aria-haspopup="menu"
+            >
+              <MoreVertical size={18} aria-hidden="true" />
+            </button>
+            {folderHeaderMenuOpen && (
+              <div className="folder-card-menu folder-heading-menu" role="menu">
+                <button role="menuitem" onClick={() => { setFolderHeaderMenuOpen(false); onUpload() }} disabled={uploading}>
+                  <Upload size={14} /> Upload PDF
+                </button>
+                <button role="menuitem" onClick={() => { setFolderHeaderMenuOpen(false); onRenameFolder(selectedFolder) }}>
+                  <Pencil size={14} /> Rename
+                </button>
+                <button
+                  className="folder-danger-menu-item"
+                  role="menuitem"
+                  onClick={() => { setFolderHeaderMenuOpen(false); onDeleteFolder(selectedFolder) }}
+                >
+                  <Trash2 size={14} /> Delete
+                </button>
+              </div>
+            )}
+          </div>
+        ) : undefined}
         action={
           selectedFolder ? (
-            <button className="secondary-button" onClick={() => { setFolderDetailMenuOpen(false); onBack() }}><ChevronDown className="back-chevron" size={16} /> All folders</button>
+            <button className="secondary-button" onClick={() => { setFolderHeaderMenuOpen(false); onBack() }}><ChevronDown className="back-chevron" size={16} /> All folders</button>
           ) : (
             <button className="primary-button" onClick={onCreateFolder}><FolderPlus size={17} /> Create Folder</button>
           )
@@ -1891,39 +2102,8 @@ function FoldersPage({
       />
       {selectedFolder ? (
         <>
-          <div className={`folder-detail-banner${folderDetailMenuOpen ? ' is-menu-open' : ''}`}>
-            <span>{selectedFolder.emoji}</span>
-            <div className="folder-detail-copy">
-              <strong>{selectedFolder.name}</strong>
-              <small>{folderDocuments.length} {folderDocuments.length === 1 ? 'file' : 'files'}</small>
-            </div>
-            <div className="folder-menu-anchor folder-detail-menu-anchor" ref={folderDetailMenuRef}>
-              <button
-                className="icon-button small-icon-button folder-detail-menu-trigger"
-                onClick={() => setFolderDetailMenuOpen((open) => !open)}
-                aria-label={`Manage ${selectedFolder.name}`}
-                aria-expanded={folderDetailMenuOpen}
-                aria-haspopup="menu"
-              >
-                <MoreHorizontal size={19} aria-hidden="true" />
-              </button>
-              {folderDetailMenuOpen && (
-                <div className="folder-card-menu folder-detail-menu" role="menu">
-                  <button role="menuitem" onClick={() => { setFolderDetailMenuOpen(false); onUpload() }} disabled={uploading}>
-                    <Upload size={14} /> Upload PDF
-                  </button>
-                  <button role="menuitem" onClick={() => { setFolderDetailMenuOpen(false); onRenameFolder(selectedFolder) }}>
-                    <Pencil size={14} /> Rename
-                  </button>
-                  <button className="folder-danger-menu-item" role="menuitem" onClick={() => { setFolderDetailMenuOpen(false); onDeleteFolder(selectedFolder) }}>
-                    <Trash2 size={14} /> Delete
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
           {folderDocuments.length ? (
-            renderDocuments(folderDocuments, 'pdf-list folder-pdf-list')
+            renderDocuments(folderDocuments, 'pdf-list folder-pdf-list', true)
           ) : (
             <EmptyState
               icon={Folder}
@@ -1941,9 +2121,14 @@ function FoldersPage({
                 return (
                   <article className={`folder-card${openFolderMenu === folder.id ? ' menu-open' : ''}`} key={folder.id}>
                     <button className="folder-open" onClick={() => { setOpenFolderMenu(null); onOpenFolder(folder.id) }}>
-                      <span className="folder-emoji" aria-hidden="true">{folder.emoji}</span>
+                      <span className={`folder-emoji ${getFolderIconColorClass(folder.emoji)}`} aria-hidden="true">
+                        <FolderGlyph value={folder.emoji} size={22} />
+                      </span>
                       <span className="folder-card-name">{folder.name}</span>
-                      <span className="folder-card-meta">{count} {count === 1 ? 'file' : 'files'}</span>
+                      <span className="folder-card-meta">
+                        <FileText size={14} aria-hidden="true" />
+                        {count} {count === 1 ? 'file' : 'files'}
+                      </span>
                     </button>
                     <div className="folder-menu-anchor" data-folder-menu-owner={folder.id}>
                       <button
@@ -1952,7 +2137,7 @@ function FoldersPage({
                         aria-label={`Manage ${folder.name}`}
                         aria-expanded={openFolderMenu === folder.id}
                       >
-                        <MoreHorizontal size={19} aria-hidden="true" />
+                        <MoreVertical size={18} aria-hidden="true" />
                       </button>
                       {openFolderMenu === folder.id && (
                         <div className="folder-card-menu">
@@ -1993,19 +2178,25 @@ function FoldersPage({
 }
 
 function PageHeading({
-  eyebrow,
   title,
-  description,
+  titlePrefix,
+  titleAdornment,
   action,
 }: {
-  eyebrow: string
   title: string
-  description: string
+  titlePrefix?: React.ReactNode
+  titleAdornment?: React.ReactNode
   action: React.ReactNode
 }) {
   return (
     <div className="page-heading">
-      <div className="page-heading-copy"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div>
+      <div className="page-heading-copy">
+        <div className="page-heading-title-row">
+          {titlePrefix}
+          <h1>{title}</h1>
+          {titleAdornment}
+        </div>
+      </div>
       <div className="page-heading-action">{action}</div>
     </div>
   )
@@ -2031,9 +2222,7 @@ function TasksPage({
   return (
     <div className="content-page">
       <PageHeading
-        eyebrow="ONE STEP AT A TIME"
         title="Daily Tasks"
-        description="A little progress adds up. What would you like to focus on?"
         action={<span className="task-progress">{activeTasks.length} to do</span>}
       />
       <form className="task-entry" onSubmit={onAdd}>
@@ -2098,6 +2287,7 @@ function NotesPage({
   onCreate,
   onEdit,
   onToggleArchive,
+  onDelete,
 }: {
   notes: StudyNote[]
   showArchived: boolean
@@ -2105,14 +2295,13 @@ function NotesPage({
   onCreate: () => void
   onEdit: (note: StudyNote) => void
   onToggleArchive: (id: string) => void
+  onDelete: (note: StudyNote) => void
 }) {
   const filteredNotes = notes.filter((note) => note.archived === showArchived)
   return (
     <div className="content-page">
       <PageHeading
-        eyebrow="THOUGHTS WORTH KEEPING"
         title="My Notes"
-        description="Keep the little ideas and important things close."
         action={<button className="primary-button" onClick={onCreate}><Plus size={17} /> Create Note</button>}
       />
       <div className="notes-toolbar">
@@ -2131,10 +2320,24 @@ function NotesPage({
                 <p>{note.content}</p>
                 <time dateTime={new Date(note.updatedAt).toISOString()}>{new Date(note.updatedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</time>
               </button>
-              <button className="note-archive" onClick={() => onToggleArchive(note.id)} aria-label={note.archived ? `Restore ${note.title}` : `Archive ${note.title}`} title={note.archived ? 'Restore note' : 'Archive note'}>
-                {note.archived ? <BookOpen size={16} /> : <Archive size={16} />}
-                <span>{note.archived ? 'Restore' : 'Archive'}</span>
-              </button>
+              <div className="note-card-actions">
+                <button className="note-archive" onClick={() => onToggleArchive(note.id)} aria-label={note.archived ? `Restore ${note.title}` : `Archive ${note.title}`} title={note.archived ? 'Restore note' : 'Archive note'}>
+                  {note.archived ? <BookOpen size={16} /> : <Archive size={16} />}
+                  <span>{note.archived ? 'Restore' : 'Archive'}</span>
+                </button>
+                <button
+                  className="note-delete"
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onDelete(note)
+                  }}
+                  aria-label={`Permanently delete ${note.title}`}
+                  title="Delete note permanently"
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                  <span>Delete</span>
+                </button>
+              </div>
             </article>
           ))}
         </div>
@@ -2157,13 +2360,15 @@ function AppearancePage({ theme, onThemeChange }: { theme: Theme; onThemeChange:
     { id: 'study', description: 'Warm paper tones for comfortable reading.', icon: Sun },
     { id: 'green', description: 'Fresh forest tones for calm, focused study.', icon: Mountain },
     { id: 'tom', description: 'A playful warm cartoon-inspired study space.', icon: Sparkles },
+    { id: 'rainy-window', description: 'Cozy lo-fi rain with soft lamp light for late-night reading.', icon: Cloud },
+    { id: 'midnight-sakura', description: 'Soft lavender night sky and gentle fireflies.', icon: Sparkles },
+    { id: 'engineering-grid', description: 'Ultra-clean off-white dot and grid paper for zero distraction.', icon: Calculator },
+    { id: 'autumn-library', description: 'Warm vintage study room bathed in sunlit autumn leaves.', icon: BookOpen },
   ]
   return (
     <div className="content-page appearance-page">
       <PageHeading
-        eyebrow="MAKE IT YOURS"
         title="Appearance"
-        description="Choose the atmosphere that feels right for your study time."
         action={null}
       />
       <div className="theme-card-list" role="radiogroup" aria-label="Choose a theme">

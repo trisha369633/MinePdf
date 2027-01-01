@@ -9,7 +9,12 @@
   flex-direction: column;
   overflow: hidden;
   grid-template-columns: none;
-  background: var(--app-bg);
+  background-color: var(--app-bg);
+  background-image: var(--theme-background-image);
+  background-position: var(--theme-background-position);
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-attachment: fixed;
 }
 
 .reader-toolbar.dock-edge-top .reader-settings-popover,
@@ -27,26 +32,6 @@
   bottom: auto;
   max-height: calc(100dvh - 16px);
   overflow-y: auto;
-  border-color: rgba(80, 96, 112, 0.28);
-  color: #273746;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(16px);
-}
-
-.reader-tools-menu.reader-tools-menu-fixed[data-theme='dark'] {
-  border-color: rgba(186, 230, 253, 0.32);
-  color: #f1f5f9;
-  background: rgba(20, 26, 38, 0.96);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
-}
-
-.reader-tools-menu.reader-tools-menu-fixed > button {
-  color: #273746;
-}
-
-.reader-tools-menu.reader-tools-menu-fixed[data-theme='dark'] > button {
-  color: #d7e2ee;
 }
 
 .reader-toolbar-popover-fixed {
@@ -56,18 +41,70 @@
   bottom: auto;
   max-height: calc(100dvh - 16px);
   overflow-y: auto;
-  border-color: rgba(80, 96, 112, 0.28);
-  color: #273746;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(16px);
 }
 
-.reader-toolbar-popover-fixed[data-theme='dark'] {
-  border-color: rgba(186, 230, 253, 0.32);
+.reader-tools-menu.reader-tools-menu-fixed,
+.reader-settings-popover.reader-toolbar-popover-fixed,
+.reader-sticker-popover.reader-toolbar-popover-fixed {
+  --glass-bg-card: rgba(255, 255, 255, 0.78);
+  --glass-bg-strong: rgba(255, 255, 255, 0.88);
+  --glass-border: rgba(255, 255, 255, 0.65);
+  --glass-shadow: 0 8px 28px rgba(15, 23, 42, 0.1);
+  --glass-blur: 18px;
+  --glass-saturate: 100%;
+  --popover-bg: var(--glass-bg-strong);
+  --popover-border: var(--glass-border);
+  --popover-shadow: var(--glass-shadow);
+  --popover-backdrop: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border-color: var(--glass-border);
+  color: #273746;
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+.reader-tools-menu.reader-tools-menu-fixed[data-theme='dark'],
+.reader-settings-popover.reader-toolbar-popover-fixed[data-theme='dark'],
+.reader-sticker-popover.reader-toolbar-popover-fixed[data-theme='dark'] {
+  --glass-bg-card: rgba(17, 24, 39, 0.78);
+  --glass-bg-strong: rgba(15, 23, 42, 0.88);
+  --glass-border: rgba(255, 255, 255, 0.14);
+  --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  --glass-saturate: 130%;
   color: #f1f5f9;
-  background: rgba(20, 26, 38, 0.96);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
+}
+
+.reader-tools-menu.reader-tools-menu-fixed[data-theme='rainy-window'],
+.reader-settings-popover.reader-toolbar-popover-fixed[data-theme='rainy-window'],
+.reader-sticker-popover.reader-toolbar-popover-fixed[data-theme='rainy-window'],
+.reader-tools-menu.reader-tools-menu-fixed[data-theme='midnight-sakura'],
+.reader-settings-popover.reader-toolbar-popover-fixed[data-theme='midnight-sakura'],
+.reader-sticker-popover.reader-toolbar-popover-fixed[data-theme='midnight-sakura'] {
+  --glass-bg-card: rgba(15, 23, 42, 0.72);
+  --glass-bg-strong: rgba(15, 23, 42, 0.9);
+  --glass-border: rgba(255, 255, 255, 0.16);
+  --glass-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+  --glass-saturate: 125%;
+  --popover-bg: var(--glass-bg-strong);
+  --popover-border: var(--glass-border);
+  --popover-shadow: var(--glass-shadow);
+  --popover-backdrop: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border-color: var(--glass-border);
+  color: #f8fafc;
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+.reader-tools-menu.reader-tools-menu-fixed[data-theme='midnight-sakura'],
+.reader-settings-popover.reader-toolbar-popover-fixed[data-theme='midnight-sakura'],
+.reader-sticker-popover.reader-toolbar-popover-fixed[data-theme='midnight-sakura'] {
+  --glass-bg-card: rgba(24, 20, 48, 0.72);
+  --glass-bg-strong: rgba(22, 18, 44, 0.9);
+  --glass-border: rgba(232, 220, 255, 0.18);
+  --glass-shadow: 0 10px 30px rgba(8, 5, 24, 0.4);
+  border-color: var(--glass-border);
+  background: var(--glass-bg-strong);
 }
 
 .reader-toolbar-popover-fixed[data-theme='dark'] button,
@@ -77,10 +114,24 @@
   color: #d7e2ee;
 }
 
-.reader-toolbar-popover-fixed:not([data-theme='dark']) button,
-.reader-toolbar-popover-fixed:not([data-theme='dark']) label,
-.reader-toolbar-popover-fixed:not([data-theme='dark']) strong,
-.reader-toolbar-popover-fixed:not([data-theme='dark']) span {
+.reader-toolbar-popover-fixed[data-theme='rainy-window'] button,
+.reader-toolbar-popover-fixed[data-theme='rainy-window'] label,
+.reader-toolbar-popover-fixed[data-theme='rainy-window'] strong,
+.reader-toolbar-popover-fixed[data-theme='rainy-window'] span {
+  color: #d3dae5;
+}
+
+.reader-toolbar-popover-fixed[data-theme='midnight-sakura'] button,
+.reader-toolbar-popover-fixed[data-theme='midnight-sakura'] label,
+.reader-toolbar-popover-fixed[data-theme='midnight-sakura'] strong,
+.reader-toolbar-popover-fixed[data-theme='midnight-sakura'] span {
+  color: #e0d9f3;
+}
+
+.reader-toolbar-popover-fixed:not([data-theme='dark']):not([data-theme='rainy-window']):not([data-theme='midnight-sakura']) button,
+.reader-toolbar-popover-fixed:not([data-theme='dark']):not([data-theme='rainy-window']):not([data-theme='midnight-sakura']) label,
+.reader-toolbar-popover-fixed:not([data-theme='dark']):not([data-theme='rainy-window']):not([data-theme='midnight-sakura']) strong,
+.reader-toolbar-popover-fixed:not([data-theme='dark']):not([data-theme='rainy-window']):not([data-theme='midnight-sakura']) span {
   color: #273746;
 }
 
@@ -120,7 +171,7 @@
   border-color: var(--border);
   color: var(--text-primary);
   background: var(--surface);
-  backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
 .reader-header {
@@ -134,6 +185,8 @@
   gap: 12px;
   padding: 4px clamp(10px, 2vw, 22px);
   border-bottom: 1px solid var(--border);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
   transition: transform 220ms ease;
 }
 
@@ -405,9 +458,9 @@
   padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 9999px;
-  background: var(--surface);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   transform: translateX(-50%);
   interpolate-size: allow-keywords;
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1), height 240ms cubic-bezier(0.22, 1, 0.36, 1), max-width 240ms cubic-bezier(0.22, 1, 0.36, 1), max-height 240ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms ease, gap 180ms ease, border-radius 240ms ease;
@@ -419,7 +472,7 @@
   backdrop-filter: none;
   will-change: transform;
   opacity: 0.94;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--glass-shadow);
 }
 
 .reader-toolbar.dock-vertical {
@@ -965,7 +1018,7 @@
   border-right: 1px solid var(--border);
   color: var(--text-primary);
   background: var(--surface);
-  backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
 }
 
 .reader-thumbnails-heading {
@@ -1566,8 +1619,9 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--app-bg) 78%, #fff);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   transform: translateX(50%);
 }
 
@@ -1635,8 +1689,8 @@
   border: 1px solid var(--border);
   border-radius: 17px;
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--app-bg) 84%, #fff);
-  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.24);
+  background: var(--glass-bg-strong);
+  box-shadow: var(--glass-shadow);
 }
 
 .reader-dialog-heading {
@@ -1798,9 +1852,9 @@
     border: 1px solid var(--border);
     border-radius: 17px;
     color: var(--text-primary);
-    background: var(--surface);
-    box-shadow: 0 10px 35px rgba(20, 40, 60, 0.2);
-    backdrop-filter: blur(var(--glass-blur));
+    background: var(--glass-bg-strong);
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
     transform: translateX(-50%);
   }
 
